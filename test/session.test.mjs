@@ -16,7 +16,7 @@ import { encodeClientBlob } from './helpers/client-blob.mjs';
 const AUTH_KEY = 'iCubeAuthInfo://icube.cloudide';
 const NOW_SECONDS = Math.floor(Date.now() / 1000);
 const FAKE_TOKEN = 'test-only-placeholder-jwt';
-const PRODUCT_DESCRIPTOR = Object.freeze({ appVersion: '3.6.20' });
+const PRODUCT_DESCRIPTOR = Object.freeze({ appVersion: '3.6.38' });
 
 /** @param {Record<string, unknown>} payload @returns {string} */
 function fakeJwt(payload) {
@@ -83,7 +83,7 @@ test('reads a plaintext JSON auth blob and derives the session fields', (t) => {
   assert.equal(session.authHost, 'core-normal.trae.ai');
   assert.equal(session.expiresAt, new Date((NOW_SECONDS + 3600) * 1000).toISOString());
   assert.equal(session.storageFile, file);
-  assert.equal(session.productVersion, '3.6.20');
+  assert.equal(session.productVersion, '3.6.38');
 });
 
 test('decodes a client-encoded blob through the injected codec', (t) => {
@@ -297,6 +297,36 @@ test('rejects a decodable but non-JSON auth payload as trae_session_unreadable',
       `decoded ${decoded}`,
     );
   }
+});
+
+test('buildHeaders emits the 3.6.38 header set for SG sessions', () => {
+  const session = {
+    token: FAKE_TOKEN,
+    userId: 'synthetic-user-1',
+    deviceId: 'synthetic-device-1',
+    region: 'SG',
+    productVersion: '3.6.38',
+    account: 'a'.repeat(64),
+  };
+  const product = {
+    appVersion: '3.6.38',
+    ideVersionCode: '20260212',
+    agentAppId: 'test-only-app-id',
+  };
+  const headers = buildHeaders(session, product);
+
+  assert.equal(headers.authorization, `Cloud-IDE-JWT ${FAKE_TOKEN}`);
+  assert.equal(headers['x-ide-token'], FAKE_TOKEN);
+  assert.equal(headers['x-app-id'], 'test-only-app-id');
+  assert.equal(headers['x-device-id'], 'synthetic-device-1');
+  assert.equal(headers['x-device-type'], 'windows');
+  assert.equal(headers['x-app-version'], '3.6.38');
+  assert.equal(headers['x-ide-version'], '3.6.38');
+  assert.equal(headers['x-ide-version-code'], '20260212');
+  assert.equal(headers['x-user-region'], 'SG');
+  assert.equal(headers['x-trae-client-type'], 'ide');
+  assert.equal(Object.hasOwn(headers, 'x-uid'), false);
+  assert.equal(Object.hasOwn(headers, 'x-cloudide-token'), false);
 });
 
 test('buildHeaders returns a fresh, minimal header record', () => {

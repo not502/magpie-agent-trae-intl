@@ -8,7 +8,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes, randomUUID, createCipheriv, createDecipheriv, createHash } from 'node:crypto';
 import {
+  AAD_INSTRUCTION_PATTERN,
   CLIENT_LAYOUT,
+  CREDENTIAL_LAYOUT,
   CRYPTO,
   DLL_MARKERS,
   ENV,
@@ -21,6 +23,10 @@ const HARNESS_SHAPE = /^[0-9a-f]{84}$/;
 const AI_AGENT_SHAPE = /^[0-9a-f]{64}[0-9]{10}[0-9a-f]{20}$/;
 const SCAN_CHUNK_BYTES = 1024 * 1024;
 
+const AAD_LEAD_BYTES = Buffer.from(AAD_INSTRUCTION_PATTERN.leadHex, 'hex');
+const AAD_SEPARATOR_BYTES = Buffer.from(AAD_INSTRUCTION_PATTERN.separatorHex, 'hex');
+const AAD_TAIL_BYTES = Buffer.from(AAD_INSTRUCTION_PATTERN.tailHex, 'hex');
+
 /** In-memory profile cache, keyed by version + file size/mtime identity. */
 let cachedProfile = null;
 
@@ -32,14 +38,16 @@ let cachedProfile = null;
  * @property {Buffer} key             32-byte AES-256-GCM key.
  * @property {Buffer} aad             10-byte ASCII AAD.
  * @property {string} harnessSha256   Measured harness.dll digest (allowlisted).
- * @property {string} aiAgentSha256   Measured ai_agent.dll digest (allowlisted).
+ * @property {string|null} aiAgentSha256 Measured ai_agent.dll digest for the
+ *   dual-dll layout; null for the harness-only layout.
+ * @property {string} [aadSha256]     Measured AAD digest (harness-only layout).
  */
 
 /**
  * @typedef {object} ProfileOptions
  * @property {string} [appDir]   `<install>/resources/app`; discovered when omitted.
  * @property {string} [local]    `%LOCALAPPDATA%`-style root (tests).
- * @property {Readonly<Record<string, {harness: string, aiAgent: string}>>} [builds]
+ * @property {Readonly<Record<string, {layout?: string, harness: string, aiAgent?: string, aadSha256?: string}>>} [builds]
  *   Allowlist override for tests; production must use VERIFIED_BUILDS.
  */
 
@@ -105,6 +113,104 @@ function inspect(file, marker, prefixBytes) {
 }
 
 /**
+ * Scan a harness DLL once for the AAD immediate instruction pattern using the
+ * same bounded 1 MiB chunked sliding window as `inspect`. The instruction
+ * skeleton is matched with the digit slots as wildcards; exactly one candidate
+ * must exist and its 10 digit bytes must all be ASCII decimal digits.
+ * @param {string} file
+ * @returns {Buffer} 10-byte ASCII AAD
+ */
+function inspectAadInstruction(file) {
+  const lead = AAD_LEAD_BYTES;
+  const separator = AAD_SEPARATOR_BYTES;
+  const tail = AAD_TAIL_BYTES;
+  const leadingDigits = AAD_INSTRUCTION_PATTERN.leadingDigitBytes;
+  const trailingDigits = AAD_INSTRUCTION_PATTERN.trailingDigitBytes;
+  const patternBytes = AAD_INSTRUCTION_PATTERN.totalBytes;
+  const chunk = Buffer.alloc(SCAN_CHUNK_BYTES);
+  const candidates = [];
+  let windowTail = Buffer.alloc(0);
+  let total = 0;
+  let handle;
+  try {
+    handle = fs.openSync(file, 'r');
+  } catch {
+    throw failure('trae_installation_unavailable');
+  }
+  try {
+    let count;
+    while ((count = fs.readSync(handle, chunk, 0, chunk.length, null)) > 0) {
+      const current = chunk.subarray(0, count);
+      const window = windowTail.length ? Buffer.concat([windowTail, current]) : current;
+      const windowStart = total - windowTail.length;
+      let search = 0;
+      let at = -1;
+      while ((at = window.indexOf(separator, search)) >= 0) {
+        search = at + 1;
+        const start = at - lead.length - leadingDigits;
+        const end = at + separator.length + tail.length + trailingDigits;
+        // The candidate must be complete in this window, match the fixed bytes,
+        // and end in the new chunk (already-scanned candidates end earlier).
+        if (start < 0 || end > window.length) continue;
+        if (!window.subarray(start, start + lead.length).equals(lead)) continue;
+        if (!window.subarray(at + separator.length, at + separator.length + tail.length).equals(tail)) continue;
+        if (windowStart + end <= total) continue;
+        const first = window.subarray(start + lead.length, start + lead.length + leadingDigits);
+        const last = window.subarray(at + separator.length + tail.length, end);
+        candidates.push(Buffer.concat([first, last]));
+        if (candidates.length > 1) throw failure('trae_credential_profile_unknown');
+      }
+      total += count;
+      const keep = Math.max(0, patternBytes - 1);
+      windowTail = Buffer.from(window.subarray(Math.max(0, window.length - keep)));
+    }
+  } finally {
+    fs.closeSync(handle);
+  }
+  if (candidates.length !== 1) throw failure('trae_credential_profile_unknown');
+  const aad = candidates[0];
+  if (aad.length !== AAD_INSTRUCTION_PATTERN.totalDigitBytes) {
+    throw failure('trae_credential_profile_unknown');
+  }
+  for (const byte of aad) {
+    if (byte < 0x30 || byte > 0x39) throw failure('trae_credential_profile_unknown');
+  }
+  return aad;
+}
+
+/**
+ * Resolve a build's credential layout. An explicit `layout` wins; when omitted,
+ * infer dual-dll from a non-empty aiAgent digest for backward compatibility.
+ * @param {{layout?: string, harness?: string, aiAgent?: string, aadSha256?: string}|null|undefined} build
+ * @returns {'dual-dll'|'harness-only'|null}
+ */
+function resolveBuildLayout(build) {
+  if (!build || typeof build !== 'object') return null;
+  if (build.layout === CREDENTIAL_LAYOUT.dualDll
+    || build.layout === CREDENTIAL_LAYOUT.harnessOnly) {
+    return build.layout;
+  }
+  if (build.layout !== undefined) return null;
+  return nonEmptyString(build.aiAgent)
+    ? CREDENTIAL_LAYOUT.dualDll
+    : CREDENTIAL_LAYOUT.harnessOnly;
+}
+
+/**
+ * Derive the AES key from the 84-char harness prefix: the first 8 key bytes
+ * XOR the first 8 salt bytes; wipe the intermediate salt buffer.
+ * @param {string} prefix
+ * @returns {Buffer}
+ */
+function deriveKey(prefix) {
+  const key = Buffer.from(prefix.slice(0, 64), 'hex');
+  const salt = Buffer.from(prefix.slice(64, 84), 'hex');
+  for (let index = 0; index < CRYPTO.keyXorBytes; index++) key[index] ^= salt[index];
+  salt.fill(0);
+  return key;
+}
+
+/**
  * Resolve the app directory for profile derivation.
  * @param {{appDir?: string, local?: string, env?: Record<string, string|undefined>}} options
  * @returns {string}
@@ -117,10 +223,14 @@ function profileAppDir(options) {
 
 /**
  * Derive the AES-256-GCM profile from the installed Trae DLLs.
- * Steps: require allowlisted appVersion -> scan both DLLs with bounded memory
- * (1 MiB chunks) for DLL_MARKERS -> require exactly one candidate prefix each ->
- * require both whole-file SHA-256 values to match the allowlist -> require the
- * cross-file hex invariants -> key[0..8) ^= salt[0..8), wipe salt.
+ * Steps: require allowlisted appVersion -> resolve credential layout -> stat
+ * only the files that layout requires -> scan with bounded memory (1 MiB
+ * chunks). dual-dll: scan both DLL markers, require exactly one 84/94-char
+ * prefix each, match both whole-file SHA-256 values, enforce the cross-file
+ * hex invariants and read AAD from ai_agent prefix[64..74). harness-only: scan
+ * harness.dll only, match its whole-file SHA-256, require an 84-char prefix,
+ * locate exactly one AAD instruction pattern with 10 ASCII decimal digits and
+ * match its SHA-256 to aadSha256. Then key[0..8) ^= salt[0..8), wipe salt.
  * @param {ProfileOptions & {env?: Record<string,string|undefined>}} [options]
  * @returns {CredentialProfile}
  * @throws {Error} `trae_credential_version_unsupported` | `trae_credential_build_unsupported` |
@@ -132,49 +242,92 @@ export function readNativeCredentialProfile(options = {}) {
   const builds = options.builds ?? VERIFIED_BUILDS;
   if (!Object.hasOwn(builds, version)) throw failure('trae_credential_version_unsupported');
   const allowed = builds[version];
-  if (!allowed || !nonEmptyString(allowed.harness) || !nonEmptyString(allowed.aiAgent)) {
+  const layout = resolveBuildLayout(allowed);
+  if (!allowed || typeof allowed !== 'object' || !nonEmptyString(allowed.harness)) {
+    throw failure('trae_credential_build_unsupported');
+  }
+  if (layout === CREDENTIAL_LAYOUT.dualDll) {
+    if (!nonEmptyString(allowed.aiAgent)) throw failure('trae_credential_build_unsupported');
+  } else if (layout === CREDENTIAL_LAYOUT.harnessOnly) {
+    if (!nonEmptyString(allowed.aadSha256)) throw failure('trae_credential_build_unsupported');
+  } else {
     throw failure('trae_credential_build_unsupported');
   }
 
   const root = path.join(appDir, CLIENT_LAYOUT.aiAgentDir);
   const harnessFile = path.join(root, CLIENT_LAYOUT.harnessDll);
   const aiAgentFile = path.join(root, CLIENT_LAYOUT.aiAgentDll);
+  const trackedFiles = layout === CREDENTIAL_LAYOUT.dualDll
+    ? [harnessFile, aiAgentFile]
+    : [harnessFile];
   let identity;
   try {
-    identity = `${version}|${[harnessFile, aiAgentFile].map((file) => {
+    identity = `${version}|${trackedFiles.map((file) => {
       const stat = fs.statSync(file);
       return `${file}:${stat.size}:${stat.mtimeMs}`;
     }).join('|')}`;
   } catch {
     throw failure('trae_installation_unavailable');
   }
+
+  if (layout === CREDENTIAL_LAYOUT.dualDll) {
+    if (cachedProfile
+      && cachedProfile.identity === identity
+      && cachedProfile.harnessSha256 === allowed.harness
+      && cachedProfile.aiAgentSha256 === allowed.aiAgent) {
+      return cachedProfile;
+    }
+
+    const harness = inspect(harnessFile, DLL_MARKERS.harness, DLL_MARKERS.harnessPrefixBytes);
+    const aiAgent = inspect(aiAgentFile, DLL_MARKERS.aiAgent, DLL_MARKERS.aiAgentPrefixBytes);
+    if (harness.digest !== allowed.harness || aiAgent.digest !== allowed.aiAgent) {
+      throw failure('trae_credential_build_unsupported');
+    }
+
+    const h = harness.prefix.toString('ascii');
+    const a = aiAgent.prefix.toString('ascii');
+    if (!HARNESS_SHAPE.test(h)) throw failure('trae_credential_profile_unknown');
+    if (!AI_AGENT_SHAPE.test(a)) throw failure('trae_credential_profile_unknown');
+    if (a.slice(0, 64) !== h.slice(0, 64) || a.slice(74, 94) !== h.slice(64, 84)) {
+      throw failure('trae_credential_profile_unknown');
+    }
+
+    const key = deriveKey(h);
+    const aad = Buffer.from(a.slice(64, 74), 'ascii');
+    const profile = Object.freeze({
+      id: `trae-intl-${version}:${harness.digest}`,
+      identity,
+      version,
+      key,
+      aad,
+      harnessSha256: harness.digest,
+      aiAgentSha256: aiAgent.digest,
+    });
+    cachedProfile = profile;
+    return profile;
+  }
+
   if (cachedProfile
     && cachedProfile.identity === identity
     && cachedProfile.harnessSha256 === allowed.harness
-    && cachedProfile.aiAgentSha256 === allowed.aiAgent) {
+    && cachedProfile.aadSha256 === allowed.aadSha256) {
     return cachedProfile;
   }
 
   const harness = inspect(harnessFile, DLL_MARKERS.harness, DLL_MARKERS.harnessPrefixBytes);
-  const aiAgent = inspect(aiAgentFile, DLL_MARKERS.aiAgent, DLL_MARKERS.aiAgentPrefixBytes);
-  if (harness.digest !== allowed.harness || aiAgent.digest !== allowed.aiAgent) {
+  if (harness.digest !== allowed.harness) {
+    throw failure('trae_credential_build_unsupported');
+  }
+  const h = harness.prefix.toString('ascii');
+  if (!HARNESS_SHAPE.test(h)) throw failure('trae_credential_profile_unknown');
+
+  const aad = inspectAadInstruction(harnessFile);
+  const aadSha256 = createHash('sha256').update(aad).digest('hex');
+  if (aadSha256 !== allowed.aadSha256) {
     throw failure('trae_credential_build_unsupported');
   }
 
-  const h = harness.prefix.toString('ascii');
-  const a = aiAgent.prefix.toString('ascii');
-  if (!HARNESS_SHAPE.test(h)) throw failure('trae_credential_profile_unknown');
-  if (!AI_AGENT_SHAPE.test(a)) throw failure('trae_credential_profile_unknown');
-  if (a.slice(0, 64) !== h.slice(0, 64) || a.slice(74, 94) !== h.slice(64, 84)) {
-    throw failure('trae_credential_profile_unknown');
-  }
-
-  const key = Buffer.from(h.slice(0, 64), 'hex');
-  const salt = Buffer.from(h.slice(64, 84), 'hex');
-  for (let index = 0; index < CRYPTO.keyXorBytes; index++) key[index] ^= salt[index];
-  salt.fill(0);
-  const aad = Buffer.from(a.slice(64, 74), 'ascii');
-
+  const key = deriveKey(h);
   const profile = Object.freeze({
     id: `trae-intl-${version}:${harness.digest}`,
     identity,
@@ -182,7 +335,8 @@ export function readNativeCredentialProfile(options = {}) {
     key,
     aad,
     harnessSha256: harness.digest,
-    aiAgentSha256: aiAgent.digest,
+    aiAgentSha256: null,
+    aadSha256,
   });
   cachedProfile = profile;
   return profile;
@@ -285,7 +439,11 @@ function writeCredentialCache(file, value) {
 /**
  * Return the AK value to register in Trae for the loopback marker.
  * `native` (default): cached envelope in local-credential.json, self-checked on
- * write and reuse. `plaintext`: the raw marker, only behind an explicit opt-in.
+ * write and reuse. A cached envelope is reused whenever the current profile can
+ * decrypt it back to `LOCAL_TOKEN`, regardless of which build's profile id
+ * encoded it: compatible builds (3.6.20 -> 3.6.38) then keep the exact same AK
+ * instead of rotating it and forcing model updates. `plaintext`: the raw marker,
+ * only behind an explicit opt-in.
  * @param {string} file `local-credential.json` path.
  * @param {{ profile?: CredentialProfile, mode?: 'native'|'plaintext' }} [options]
  * @returns {string} Encoded AK (native) or the marker (plaintext).
@@ -313,8 +471,7 @@ export function localCredential(file, options = {}) {
   } catch (error) {
     if (error?.code !== 'ENOENT') throw failure('trae_credential_cache_unreadable');
   }
-  if (stored && stored.version === CRYPTO.cacheVersion && stored.mode === 'native'
-    && stored.profile === profile.id) {
+  if (stored && stored.version === CRYPTO.cacheVersion && stored.mode === 'native') {
     try {
       if (decodeCredential(stored.ak, profile) === LOCAL_TOKEN) return stored.ak;
     } catch {

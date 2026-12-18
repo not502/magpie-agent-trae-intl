@@ -30,14 +30,15 @@ const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
  * @property {string} provider
  * @property {string} name        Display name.
  * @property {string} [ak]        Native envelope as returned by the server.
- * @property {string} [sk]        Usually "".
+ * @property {string} [sk]        `custom_config.sk`, or "" when absent (3.6.38 omits it).
  * @property {string} [baseURL]   `base_url`.
  * @property {boolean} status
  * @property {number} [authType]
  * @property {number} [configSource]
  * @property {string} [customModelType]
  * @property {boolean} [clientConnect] True means Trae's native client calls base_url locally.
- * @property {Record<string, unknown>} config Parsed `custom_config` object (never a raw string).
+ * @property {Record<string, unknown>} config Parsed `custom_config` object (never a raw string;
+ *   an object on 3.6.38, a JSON string on some legacy builds).
  * @property {{multimodal: boolean, model_hyper_params: Record<string, unknown>, max_turn: number}} detail
  * @property {Record<string, unknown>} [raw] Server subset kept only for unparseable custom_config.
  */
@@ -47,15 +48,20 @@ const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
  * @property {(url: string, init: object) => Promise<Response>} [request] fetch-compatible transport.
  * @property {string} [origin] `https://<host>`; resolved from the session region when omitted.
  * @property {import('./paths.mjs').Product} [product] Product descriptor for request headers.
- * @property {'batch'|'model_list'|'auto'} [catalog] Defaults to `batch` (see architecture §9).
+ * @property {'batch'|'model_list'|'auto'} [catalog] Defaults to `batch`, the only
+ *   catalog strategy verified usable on Trae International 3.6.38 (and current
+ *   builds). `model_list` is kept as a probe/legacy-build fallback: 3.6.38
+ *   answers it with HTTP 400 and business code 4001.
  * @property {boolean} [envelope] Add the `Request: {}` envelope to catalog calls.
  *   Default false: the international endpoint rejects the envelope with HTTP 400
- *   (verified live 2026-11-21); `true` is kept for probes against other builds.
+ *   (verified live 2026-11-21 on 3.6.20, still true on 3.6.38); `true` is kept
+ *   for probes against other builds.
  * @property {string[]} [functions] Batch function list (default BATCH_DEFAULTS.functions).
  * @property {number} [timeoutMs]
  * @property {() => string} [encodeEmptySecret] Envelope encoder for an empty SK.
  * @property {'string'|'number'} [idType] Wire type for model ids. Default
- *   `'number'` (verified live 2026-11-21: update rejects string ids with HTTP 400).
+ *   `'number'` (verified live 2026-11-21 on 3.6.20: update rejects string ids
+ *   with HTTP 400).
  * @property {(url: string, init: {headers: Record<string,string>, body: string, timeoutMs: number}) => Promise<{status: number, text: string}>} [httpGet]
  *   GET-with-body transport used by the `model_list` strategy (tests).
  */
@@ -85,7 +91,8 @@ function trimOrigin(value) {
 
 /**
  * GET with a JSON body over `node:http`/`node:https`. WHATWG fetch refuses a
- * body on GET, so the `model_list` fallback uses this dedicated transport.
+ * body on GET, so the `model_list` probe/legacy fallback uses this dedicated
+ * transport.
  * @param {string} url
  * @param {{headers: Record<string,string>, body: string, timeoutMs: number}} options
  * @returns {Promise<{status: number, text: string}>}
@@ -182,9 +189,10 @@ export class TraeAPI {
     this.functions = Array.isArray(options.functions) ? [...options.functions] : [...BATCH_DEFAULTS.functions];
     this.timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : LIMITS.apiTimeoutMs;
     this.encodeEmptySecret = options.encodeEmptySecret;
-    // Verified live (2026-11-21): international update_custom_model answers 400
-    // to a string id and 200 {code:0} to a number. 'string' stays available for
-    // probes against other builds.
+    // Verified live (2026-11-21 on 3.6.20): international update_custom_model
+    // answers 400 to a string id and 200 {code:0} to a number. 3.6.38 catalog
+    // read-back also uses a numeric custom_model_id. 'string' stays available
+    // for probes against other builds.
     this.idType = options.idType === 'string' ? 'string' : 'number';
     this.httpGet = options.httpGet ?? httpGetJson;
   }
@@ -210,15 +218,18 @@ export class TraeAPI {
       mode_type: BATCH_DEFAULTS.mode_type,
       show_custom_model: BATCH_DEFAULTS.show_custom_model,
     };
-    // Verified live (2026-11-21): the international endpoint rejects a `Request`
-    // envelope with HTTP 400. `envelope: true` keeps the legacy shape available
-    // for probes against other builds.
+    // Verified live (2026-11-21 on 3.6.20; still valid on 3.6.38): the
+    // international endpoint rejects a `Request` envelope with HTTP 400 while
+    // the default body without it answers 200. `envelope: true` keeps the
+    // legacy shape available for probes against other builds.
     if (this.envelope) body.Request = {};
     return body;
   }
 
   /**
-   * Authoritative catalog.
+   * Authoritative catalog. Defaults to `batch`, the only strategy verified
+   * usable on Trae International 3.6.38; `model_list` remains an explicit or
+   * fallback probe path for legacy builds.
    * @param {{ strategy?: 'batch'|'model_list'|'auto' }} [options]
    * @returns {Promise<CatalogEntry[]>} Deduplicated by id, stable order.
    * @throws {Error} `trae_catalog_unknown` | `trae_catalog_<error_code>` |
@@ -239,7 +250,14 @@ export class TraeAPI {
     throw failure('trae_catalog_strategy_unsupported');
   }
 
-  /** Flat `model_list` strategy (GET with a `Request` body). */
+  /**
+   * Flat `model_list` strategy (GET with a `Request` body). Probe/legacy
+   * fallback only: Trae International 3.6.38 answers `GET model_list?type=` with
+   * HTTP 400 and `{code: 4001, message, model_configs}`, so batch remains the
+   * default and only verified usable catalog strategy.
+   * Non-2xx responses prefer a non-zero JSON `code` (`trae_api_<code>`); invalid
+   * JSON keeps `trae_api_<status>` for non-2xx and `trae_response_<status>` for 2xx.
+   */
   async modelList() {
     const url = `${this.origin}${API_PREFIX}/model_list?type=`;
     const response = await this.httpGet(url, {
@@ -248,17 +266,21 @@ export class TraeAPI {
       timeoutMs: this.timeoutMs,
     });
     const status = Number(response?.status ?? 0);
-    if (!Number.isInteger(status) || status < 200 || status >= 300) {
-      throw failure(`trae_api_${machineCode(status || 'unknown')}`);
-    }
+    const ok = Number.isInteger(status) && status >= 200 && status < 300;
     let payload;
     try {
       payload = JSON.parse(String(response?.text ?? ''));
     } catch {
-      throw failure(`trae_response_${status}`);
+      throw failure(ok ? `trae_response_${status}` : `trae_api_${machineCode(status || 'unknown')}`);
     }
-    if (payload?.code !== undefined && payload.code !== 0) {
-      throw failure(`trae_api_${machineCode(payload.code)}`);
+    const business = isObject(payload) ? payload.code : undefined;
+    if (business !== undefined && business !== 0) {
+      // 3.6.38 answers HTTP 400 with {code: 4001, message, model_configs}; the
+      // business code is the more specific machine code on any HTTP status.
+      throw failure(`trae_api_${machineCode(business)}`);
+    }
+    if (!ok) {
+      throw failure(`trae_api_${machineCode(status || 'unknown')}`);
     }
     return this.parseModelList(payload);
   }
@@ -266,6 +288,10 @@ export class TraeAPI {
   /**
    * Normalize a `batch_get_detail_param` payload. Accepts both an object keyed by
    * function name and an array of groups, as the international client emits both.
+   * On 3.6.38 `custom_config` is an object (with `is_custom_base_url` /
+   * `is_custom_model_id`, no `sk`), `custom_model_id` is numeric and the detail
+   * carries `max_tokens`/`prompt_max_tokens`/`max_turn`; legacy string-valued
+   * `custom_config` payloads stay supported.
    * @param {unknown} payload
    * @returns {CatalogEntry[]}
    */
@@ -421,7 +447,8 @@ export class TraeAPI {
 
   /**
    * Delete one custom model (reuses update_custom_model with action=delete).
-   * The id follows `idType` (numeric on international, verified live 2026-11-21).
+   * The id follows `idType` (numeric on international, verified live 2026-11-21
+   * on 3.6.20; 3.6.38 also returns numeric custom_model_id).
    * @param {{id: string|number}} entry
    * @returns {Promise<{code: number, message?: string}>}
    * @throws {Error} `trae_model_id_invalid` when the id is missing.

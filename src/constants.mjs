@@ -4,9 +4,10 @@
 //   - No imports, no logic, no Node APIs. It must stay loadable by moejs if a
 //     future descriptor needs it (today trae.agent.js deliberately keeps its own
 //     copy so it has zero imports; a test asserts the copies agree).
-//   - Values are either fixed product decisions, or facts verified against
-//     the installed Trae International 3.6.20 client and the Magpie host
-//     during development.
+//   - Values are either fixed product decisions, or facts verified read-only
+//     against the installed Trae International 3.6.20 (dual-DLL credential
+//     layout) and 3.6.38 (harness-only credential layout) clients and the
+//     Magpie host during development.
 //   - Never add credentials, tokens, account ids, device ids or absolute paths.
 //     Host names and build hashes are public build fingerprints.
 
@@ -44,7 +45,11 @@ export const STATE_VERSION = 2;
 /** Journal marker: both AK and empty SK are written in the client's native envelope. */
 export const CREDENTIAL_FORMAT = 2;
 
-/** Trae cloud API surface, verified against Trae International 3.6.20. */
+/**
+ * Trae cloud API surface, verified against Trae International 3.6.20 and
+ * 3.6.38 (measured on 3.6.38: the default batch body still answers 200 while
+ * model_list answers 400 with code 4001).
+ */
 export const API_PREFIX = '/api/ide/v1';
 export const API_METHODS = Object.freeze({
   list: 'model_list',
@@ -62,7 +67,9 @@ export const CALLABLE_METHODS = Object.freeze(['batch_get_detail_param', 'add_cu
  * international 3.6.20 on 2026-11-21: the endpoint answers 200 to exactly this
  * shape (CN-style function list, scalar `ab_force_vids`/`ab_autotest_advanced_mode`,
  * `show_custom_model`, no `Request` envelope) and 400 to the generated-client
- * variant (`functions: ['chat','builder']`, arrays, `Request: {}`). Keep them in
+ * variant (`functions: ['chat','builder']`, arrays, `Request: {}`). Re-measured
+ * against 3.6.38: this default body still answers 200, while model_list returns
+ * 400 with code 4001. Keep them in
  * one place so a live probe changes one object, not scattered literals.
  */
 export const BATCH_DEFAULTS = Object.freeze({
@@ -158,14 +165,24 @@ export const MODEL_DEFAULTS = Object.freeze({
   displayNameSuffix: ' · Magpie',
 });
 
-/** Hot-refresh channels observed in the international client (3.6.20). */
+/**
+ * Hot-refresh channels observed in the international client (3.6.20). The
+ * 3.6.38 out/main.js still ends with a single sourceMappingURL anchor, but it
+ * is not in MAIN_SHA256_TABLE: the notifier's literal `windowUrlPrefix` has not
+ * been confirmed against 3.6.38's runtime window URLs.
+ */
 export const HOT_REFRESH = Object.freeze({
   mainToRenderer: 'vscode:main::sandbox-icubeModelManagementChange',
   rendererToMain: 'vscode:sandbox::main-broadcast-icubeModelManagementChange',
   windowUrlPrefix: 'vscode-file://vscode-app/',
 });
 
-/** Paths inside the installation, relative to `resources/app`. */
+/**
+ * Paths inside the installation, relative to `resources/app`.
+ * 3.6.20 (dual-dll) ships both `modules/ai-agent/harness.dll` and
+ * `modules/ai-agent/ai_agent.dll`; 3.6.38 (harness-only) ships only
+ * `modules/ai-agent/harness.dll`.
+ */
 export const CLIENT_LAYOUT = Object.freeze({
   exe: 'Trae.exe',
   productFile: 'resources/app/product.json',
@@ -177,28 +194,79 @@ export const CLIENT_LAYOUT = Object.freeze({
   aiAgentDll: 'ai_agent.dll',
 });
 
+/** Credential extraction layouts declared per build in VERIFIED_BUILDS. */
+export const CREDENTIAL_LAYOUT = Object.freeze({
+  dualDll: 'dual-dll',
+  harnessOnly: 'harness-only',
+});
+
 /**
- * Build allowlists. Every entry was measured read-only on the reference
- * machine with the installed 3.6.20 client. A build not listed here fails
- * closed: the
- * plugin never patches an unverified client and never derives key material from
- * unverified DLLs. New builds must be re-measured, not guessed.
+ * Generic byte shape of the harness-only AAD immediate instruction pair:
+ *   48 B8 <8 ASCII decimal digits> 48 89 44 24 20 66 C7 44 24 28 <2 ASCII decimal digits>
+ * These are fixed instruction bytes only, never the real AAD digits: the AAD
+ * is extracted from the installed harness.dll at runtime and checked against
+ * the `aadSha256` allowlist entry.
+ */
+export const AAD_INSTRUCTION_PATTERN = Object.freeze({
+  leadHex: '48b8',
+  leadingDigitBytes: 8,
+  separatorHex: '4889442420',
+  tailHex: '66c7442428',
+  trailingDigitBytes: 2,
+  totalDigitBytes: 10,
+  totalBytes: 22,
+});
+
+/**
+ * Credential allowlist, measured read-only on the reference machine for the
+ * installed 3.6.20 and 3.6.38 clients. Every entry declares its credential
+ * layout: `dual-dll` (3.6.20: harness.dll + ai_agent.dll, AAD in the ai_agent
+ * prefix) or `harness-only` (3.6.38: harness.dll only, AAD extracted from the
+ * instruction pattern and checked against `aadSha256`). A build not listed here
+ * fails closed: the plugin never patches an unverified client and never derives
+ * key material from unverified DLLs. New builds must be re-measured, not
+ * guessed. `mainJs`/`mainJsSize` are measured reference metadata only; they do
+ * not grant hot-refresh installation (see MAIN_SHA256_TABLE).
  */
 export const VERIFIED_BUILDS = Object.freeze({
   '3.6.20': Object.freeze({
+    layout: CREDENTIAL_LAYOUT.dualDll,
     harness: '6fd31c9309d55a728d5c92123513eeb6c0c82445d10d2d809ffe7fc2106955f5',
     aiAgent: 'fc12448d8216259d28d1a7129627d5cda5d2e885cdf06721c36351830dae5506',
     mainJs: '8b2bf9bb1bdf3b19ec85864073861a333174e1dda9f77debba368520fa426dc2',
     mainJsSize: 3381118,
   }),
+  '3.6.38': Object.freeze({
+    layout: CREDENTIAL_LAYOUT.harnessOnly,
+    harness: '6731da2ec6ef37a5a5a786243ace1f435113b6897027c0fcfd4cb12b1a01d113',
+    aadSha256: '20d4fe339ed0da89fa13f3525547bb98a14504a43f4786c4d0bf6758d2c10bf6',
+    mainJs: 'bb31ae30e38604178bde4d86e71322afae634e184678d450491f298551794846',
+    mainJsSize: 4068418,
+  }),
 });
 
-/** `MAIN_SHA256` allow table exported by src/client-refresh.mjs. */
-export const MAIN_SHA256_TABLE = Object.freeze(
-  Object.fromEntries(Object.entries(VERIFIED_BUILDS).map(([version, build]) => [version, build.mainJs])),
-);
+/**
+ * Hot-refresh main.js allowlist (`MAIN_SHA256` in src/client-refresh.mjs).
+ * Deliberately independent from VERIFIED_BUILDS (credential allowlist): a
+ * credential-supported version is not automatically allowed to have its
+ * `out/main.js` patched. Only builds whose refresh runtime path has been
+ * verified belong here. 3.6.38 stays out until that verification: its
+ * `out/main.js` has no literal `vscode-file://vscode-app/` window URL prefix
+ * for the notifier (only a slash-less origin string and a URI construction with
+ * authority `vscode-app`), and runtime URL matching is unverified. 3.6.20 is
+ * the only build with observed refresh channel/payload evidence; its patch is
+ * still off by default and has not been run inside a real client.
+ */
+export const MAIN_SHA256_TABLE = Object.freeze({
+  '3.6.20': VERIFIED_BUILDS['3.6.20'].mainJs,
+});
 
-/** Byte markers used to locate the raw key material inside the DLLs. */
+/**
+ * Byte markers used to locate the raw key material inside the DLLs.
+ * `harness` applies to both layouts (3.6.20 and 3.6.38 harness.dll);
+ * `aiAgent` is used only by the 3.6.20 dual-DLL layout. The harness-only AAD
+ * is located through AAD_INSTRUCTION_PATTERN instead.
+ */
 export const DLL_MARKERS = Object.freeze({
   harness: 'key too shortrandom too short',
   aiAgent: 'apps\\icube_server_rs\\crates\\llm-client\\src\\crypto\\crypto.rs',
@@ -206,7 +274,7 @@ export const DLL_MARKERS = Object.freeze({
   aiAgentPrefixBytes: 94,
 });
 
-/** Envelope layout, verified against the installed international client. */
+/** Envelope layout, verified against both installed international clients. */
 export const CRYPTO = Object.freeze({
   algorithm: 'aes-256-gcm',
   nonceBytes: 12,

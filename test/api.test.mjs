@@ -23,12 +23,12 @@ const SESSION = Object.freeze({
   deviceId: 'synthetic-device-1',
   region: 'US',
   account: 'a'.repeat(64),
-  productVersion: '3.6.20',
+  productVersion: '3.6.38',
   expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
 });
 const PRODUCT = Object.freeze({
-  appVersion: '3.6.20',
-  ideVersionCode: '20250101',
+  appVersion: '3.6.38',
+  ideVersionCode: '20260212',
   agentAppId: 'test-only-app-id',
 });
 const ENDPOINT = 'http://127.0.0.1:3499/v1/chat/completions';
@@ -149,7 +149,8 @@ test('batch list posts the fixed body, headers and normalizes entries', async ()
     mode_type: 0,
     show_custom_model: true,
   });
-  // Verified live (2026-11-21): the international endpoint rejects `Request`.
+  // Verified live (2026-11-21 on 3.6.20; re-confirmed on 3.6.38): the
+  // international endpoint rejects `Request`.
   assert.equal(Object.hasOwn(body, 'Request'), false);
 
   assert.equal(call.init.headers.authorization, `Cloud-IDE-JWT ${TOKEN}`);
@@ -157,8 +158,9 @@ test('batch list posts the fixed body, headers and normalizes entries', async ()
   assert.equal(call.init.headers['x-app-id'], 'test-only-app-id');
   assert.equal(call.init.headers['x-device-id'], 'synthetic-device-1');
   assert.equal(call.init.headers['x-device-type'], DEVICE_TYPE);
-  assert.equal(call.init.headers['x-app-version'], '3.6.20');
-  assert.equal(call.init.headers['x-ide-version-code'], '20250101');
+  assert.equal(call.init.headers['x-app-version'], '3.6.38');
+  assert.equal(call.init.headers['x-ide-version'], '3.6.38');
+  assert.equal(call.init.headers['x-ide-version-code'], '20260212');
   assert.equal(call.init.headers['x-user-region'], 'US');
   assert.equal(call.init.headers['x-trae-client-type'], 'ide');
   assert.equal(Object.hasOwn(call.init.headers, 'x-uid'), false);
@@ -250,6 +252,74 @@ test('batch parsing deduplicates by id, first entry wins', () => {
   assert.equal(duplicate[0].model, 'model-a');
 });
 
+test('batch parsing accepts the 3.6.38 custom-model read-back shape', () => {
+  const entries = api().parseBatch({
+    code: 0,
+    data: {
+      function_configs: {
+        chat_v3: {
+          config_info_list: [{
+            config_name: 'Custom',
+            display_config: {
+              builder: 'builder',
+              display_name: '3.6.38 Model',
+              is_custom_model: true,
+              model_capability: { tool_call: true },
+              multimodal: true,
+            },
+            model_detail_list: [{
+              model_name: 'model-338',
+              provider: PROVIDER,
+              max_tokens: 8192,
+              prompt_max_tokens: 200000,
+              max_turn: 300,
+              custom_model_id: 338,
+              custom_config: {
+                custom_model_id: 338,
+                is_custom_base_url: true,
+                is_custom_model_id: true,
+                base_url: ENDPOINT,
+                status: true,
+                auth_type: 0,
+                config_source: 3,
+                custom_model_type: 'chat_model',
+                client_connect: false,
+                thinking_enable: 1,
+                reasoning_param: { parameter: 'reasoning_effort', values: ['default', 'high'] },
+              },
+            }],
+          }],
+        },
+      },
+    },
+  });
+
+  assert.equal(entries.length, 1);
+  const [entry] = entries;
+  assert.equal(entry.id, '338');
+  assert.equal(entry.model, 'model-338');
+  assert.equal(entry.provider, PROVIDER);
+  assert.equal(entry.name, '3.6.38 Model');
+  assert.equal(entry.baseURL, ENDPOINT);
+  // 3.6.38 no longer returns sk; custom_config stays an object.
+  assert.equal(entry.sk, '');
+  assert.equal(Object.hasOwn(entry.config, 'sk'), false);
+  assert.equal(entry.config.is_custom_base_url, true);
+  assert.equal(entry.config.is_custom_model_id, true);
+  assert.equal(entry.config.custom_model_id, 338);
+  assert.equal(entry.status, true);
+  assert.deepEqual(entry.detail, {
+    multimodal: true,
+    model_hyper_params: {
+      max_tokens: 8192,
+      prompt_max_tokens: 200000,
+      thinking_enable: 1,
+      reasoning_param: { parameter: 'reasoning_effort', values: ['default', 'high'] },
+    },
+    max_turn: 300,
+  });
+});
+
 test('envelope:false, custom functions and a custom product are honored', async () => {
   const fake = transport({ responses: [response({ body: { code: 0, function_configs: {} } })] });
   const client = new TraeAPI(
@@ -339,7 +409,14 @@ test('model_list strategy uses GET-with-body and normalizes flat entries', async
 
 test('model_list strategy maps transport failures to machine codes', async () => {
   const cases = [
+    // 3.6.38: GET model_list?type= answers HTTP 400 with business code 4001.
+    [{ status: 400, text: JSON.stringify({ code: 4001, message: 'unsupported', model_configs: [] }) }, 'trae_api_4001'],
+    [{ status: 400, text: JSON.stringify({ code: 400, message: 'bad request' }) }, 'trae_api_400'],
+    // Non-2xx without a usable JSON body falls back to the HTTP status.
+    [{ status: 400, text: 'not-json' }, 'trae_api_400'],
+    [{ status: 400, text: '{}' }, 'trae_api_400'],
     [{ status: 500, text: '{}' }, 'trae_api_500'],
+    // 2xx malformed JSON stays trae_response_<status>; non-zero codes are business errors.
     [{ status: 200, text: 'not-json' }, 'trae_response_200'],
     [{ status: 200, text: JSON.stringify({ code: 7 }) }, 'trae_api_7'],
     [{ status: 401, text: JSON.stringify({ code: 401 }) }, 'trae_api_401'],
@@ -434,7 +511,7 @@ test('update posts action=update, honors idType and encodes an empty SK', async 
   const sent = JSON.parse(fake.calls[0].init.body);
   assert.equal(fake.calls[0].url, `${ORIGIN}${API_PREFIX}/update_custom_model`);
   assert.equal(sent.action, 'update');
-  // International wire type (verified live 2026-11-21): numeric ids only.
+  // International wire type (verified live 2026-11-21 on 3.6.20): numeric ids only.
   assert.equal(sent.id, 42);
   assert.equal(sent.sk, 'test-only-empty-envelope');
   assert.equal(Object.hasOwn(body, 'action'), false);

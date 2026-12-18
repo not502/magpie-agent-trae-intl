@@ -96,13 +96,44 @@ test('src modules expose the documented surface', async () => {
 
 test('build allowlists are 64-char lowercase hex and fail closed by omission', async () => {
   const { MAIN_SHA256 } = await import('../src/client-refresh.mjs');
-  assert.deepEqual(Object.keys(MAIN_SHA256), ['3.6.20']);
+  // Credential and hot-refresh allowlists are separate: 3.6.38 is
+  // credential-supported but not exposed for client-refresh writes yet.
+  assert.deepEqual(Object.keys(MAIN_SHA256).sort(), ['3.6.20']);
+  assert.equal(Object.hasOwn(MAIN_SHA256, '3.6.38'), false);
   for (const digest of Object.values(MAIN_SHA256)) assert.match(digest, /^[a-f0-9]{64}$/);
-  for (const build of Object.values(constants.VERIFIED_BUILDS)) {
+  assert.deepEqual(Object.keys(constants.VERIFIED_BUILDS).sort(), ['3.6.20', '3.6.38']);
+
+  const dual = constants.VERIFIED_BUILDS['3.6.20'];
+  assert.equal(dual.layout, 'dual-dll');
+  assert.equal(dual.layout, constants.CREDENTIAL_LAYOUT.dualDll);
+  assert.match(dual.harness, /^[a-f0-9]{64}$/);
+  assert.match(dual.aiAgent, /^[a-f0-9]{64}$/);
+  assert.match(dual.mainJs, /^[a-f0-9]{64}$/);
+  assert.equal(Number.isInteger(dual.mainJsSize) && dual.mainJsSize > 0, true);
+  assert.equal(Object.hasOwn(dual, 'aadSha256'), false);
+
+  const harnessOnly = constants.VERIFIED_BUILDS['3.6.38'];
+  assert.equal(harnessOnly.layout, 'harness-only');
+  assert.equal(harnessOnly.layout, constants.CREDENTIAL_LAYOUT.harnessOnly);
+  assert.match(harnessOnly.harness, /^[a-f0-9]{64}$/);
+  assert.equal(Object.hasOwn(harnessOnly, 'aiAgent'), false);
+  assert.match(harnessOnly.aadSha256, /^[a-f0-9]{64}$/);
+  assert.match(harnessOnly.mainJs, /^[a-f0-9]{64}$/);
+  assert.equal(Number.isInteger(harnessOnly.mainJsSize) && harnessOnly.mainJsSize > 0, true);
+
+  for (const [version, build] of Object.entries(constants.VERIFIED_BUILDS)) {
     assert.match(build.harness, /^[a-f0-9]{64}$/);
-    assert.match(build.aiAgent, /^[a-f0-9]{64}$/);
     assert.match(build.mainJs, /^[a-f0-9]{64}$/);
   }
+  for (const [version, digest] of Object.entries(MAIN_SHA256)) {
+    assert.equal(Object.hasOwn(constants.VERIFIED_BUILDS, version), true);
+    assert.equal(digest, constants.VERIFIED_BUILDS[version].mainJs);
+  }
+  assert.equal(MAIN_SHA256['3.6.20'], dual.mainJs);
+  assert.equal(Object.hasOwn(constants.MAIN_SHA256_TABLE, '3.6.38'), false);
+  assert.equal(constants.AAD_INSTRUCTION_PATTERN.leadingDigitBytes
+    + constants.AAD_INSTRUCTION_PATTERN.trailingDigitBytes, constants.CRYPTO.aadBytes);
+  assert.equal(constants.AAD_INSTRUCTION_PATTERN.totalBytes, 22);
   assert.equal(constants.DLL_MARKERS.harnessPrefixBytes, 84);
   assert.equal(constants.DLL_MARKERS.aiAgentPrefixBytes, 94);
   assert.equal(constants.CRYPTO.nonceBytes, 12);
