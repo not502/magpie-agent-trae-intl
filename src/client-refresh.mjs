@@ -4,6 +4,9 @@
 // This module edits `<install>/resources/app/out/main.js` and drops a CJS helper
 // beside it. It is OFF by default (see architecture.md §9, decision D7): the
 // 3.6.20 append was only syntax-checked, never run inside the real client.
+// 3.6.38 is credential-allowlisted but deliberately NOT in MAIN_SHA256 yet: its
+// refresh runtime/window URL matching is unverified, so it is refused before any
+// write.
 //
 // Every write is gated by the SHA-256 of the untouched entry point. A build that
 // is not in the allowlist is refused before the first write; the original file is
@@ -17,7 +20,8 @@ import { CONFIG_DIR_NAME, MAIN_SHA256_TABLE } from './constants.mjs';
 import { readProduct, resolveAppDir, resolvePaths } from './paths.mjs';
 
 /**
- * Allowlist: Trae `appVersion` -> SHA-256 of the untouched `out/main.js`.
+ * Hot-refresh allowlist: Trae `appVersion` -> SHA-256 of the untouched
+ * `out/main.js` (kept separate from the credential `VERIFIED_BUILDS` table).
  * A build absent from this table is refused before any write.
  * @type {Readonly<Record<string, string>>}
  */

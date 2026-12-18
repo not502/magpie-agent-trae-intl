@@ -23,12 +23,15 @@ import {
   HARNESS_MARKER,
   KEY_HEX,
   SALT_HEX,
+  aadInstructionBytes,
   dllBytes,
+  harnessOnlyBytes,
   keyMaterial,
   sha256Hex,
 } from './helpers/dll.mjs';
 
 const VERSION = '9.9.9';
+const HARNESS_ONLY_VERSION = '3.6.38';
 
 /**
  * @param {import('node:test').TestContext} t
@@ -60,6 +63,49 @@ function fakeInstall(t, options = {}) {
   if (options.writeAiAgent !== false) fs.writeFileSync(path.join(moduleDir, 'ai_agent.dll'), aiAgent);
   const builds = { [version]: { harness: sha256Hex(harness), aiAgent: sha256Hex(aiAgent) } };
   return { dir, appDir, harness, aiAgent, builds, harnessPrefix, aiAgentPrefix };
+}
+
+/**
+ * Synthetic harness-only fixture: 84-hex prefix + harness marker + one AAD
+ * immediate instruction, with no ai_agent.dll unless explicitly requested.
+ * All hashes, keys and AAD digits are synthesized (never real build values).
+ * @param {import('node:test').TestContext} t
+ * @param {{
+ *   harnessPrefix?: string,
+ *   harness?: Buffer,
+ *   writeHarness?: boolean,
+ *   writeAiAgent?: boolean,
+ *   aad?: string,
+ *   aadSha256?: string,
+ *   version?: string,
+ * }} [options]
+ */
+function fakeHarnessOnlyInstall(t, options = {}) {
+  const prefix = options.harnessPrefix ?? `${KEY_HEX}${SALT_HEX}`;
+  const aad = options.aad ?? AAD;
+  const harness = options.harness ?? harnessOnlyBytes(prefix, HARNESS_MARKER, {
+    before: 'harness-prelude',
+    aad,
+    after: 'harness-epilogue',
+  });
+  const version = options.version ?? HARNESS_ONLY_VERSION;
+  const dir = createTempDir(t, 'credential-harness-only');
+  const appDir = path.join(dir, 'app');
+  const moduleDir = path.join(appDir, 'modules', 'ai-agent');
+  fs.mkdirSync(moduleDir, { recursive: true });
+  writeJson(path.join(appDir, 'product.json'), { appVersion: version, providerCode: 'i18n' });
+  if (options.writeHarness !== false) fs.writeFileSync(path.join(moduleDir, 'harness.dll'), harness);
+  if (options.writeAiAgent === true) {
+    fs.writeFileSync(path.join(moduleDir, 'ai_agent.dll'), Buffer.from('harness-only-ignored', 'ascii'));
+  }
+  const builds = {
+    [version]: {
+      layout: 'harness-only',
+      harness: sha256Hex(harness),
+      aadSha256: options.aadSha256 ?? sha256Hex(Buffer.from(aad, 'ascii')),
+    },
+  };
+  return { dir, appDir, harness, builds, prefix, aad, version };
 }
 
 /** Expected profile key: harness key bytes with the first 8 XORed with the salt. */
@@ -114,6 +160,164 @@ test('finds a marker and its 84-byte prefix across the 1 MiB scan boundary', (t)
   const profile = readNativeCredentialProfile({ appDir: install.appDir, builds: install.builds });
   assert.deepEqual(profile.key, expectedKey());
   assert.equal(profile.aad.toString('ascii'), AAD);
+});
+
+test('derives the harness-only 3.6.38 profile without ai_agent.dll and caches it', (t) => {
+  const install = fakeHarnessOnlyInstall(t);
+  const moduleDir = path.join(install.appDir, 'modules', 'ai-agent');
+  const harnessFile = path.join(moduleDir, 'harness.dll');
+  assert.equal(exists(path.join(moduleDir, 'ai_agent.dll')), false);
+  assert.equal(exists(harnessFile), true);
+
+  const profile = readNativeCredentialProfile({ appDir: install.appDir, builds: install.builds });
+  assert.equal(profile.version, HARNESS_ONLY_VERSION);
+  assert.equal(profile.id, `trae-intl-${HARNESS_ONLY_VERSION}:${install.builds[HARNESS_ONLY_VERSION].harness}`);
+  const stat = fs.statSync(harnessFile);
+  assert.equal(profile.identity, `${HARNESS_ONLY_VERSION}|${harnessFile}:${stat.size}:${stat.mtimeMs}`);
+  assert.equal(profile.identity.includes('ai_agent.dll'), false);
+  assert.equal(Buffer.isBuffer(profile.key), true);
+  assert.equal(profile.key.length, CRYPTO.keyBytes);
+  assert.deepEqual(profile.key, expectedKey());
+  assert.equal(Buffer.isBuffer(profile.aad), true);
+  assert.equal(profile.aad.toString('ascii'), AAD);
+  assert.equal(profile.aad.length, CRYPTO.aadBytes);
+  assert.equal(profile.harnessSha256, install.builds[HARNESS_ONLY_VERSION].harness);
+  assert.equal(profile.aiAgentSha256, null);
+  assert.equal(profile.aadSha256, sha256Hex(Buffer.from(AAD, 'ascii')));
+  assert.equal(Object.isFrozen(profile), true);
+
+  // The in-memory cache hit only tracks/compares the harness file.
+  assert.equal(readNativeCredentialProfile({ appDir: install.appDir, builds: install.builds }), profile);
+
+  // A foreign ai_agent.dll is ignored by the harness-only layout.
+  const stray = fakeHarnessOnlyInstall(t, { writeAiAgent: true });
+  const strayProfile = readNativeCredentialProfile({ appDir: stray.appDir, builds: stray.builds });
+  assert.equal(strayProfile.aiAgentSha256, null);
+  assert.equal(strayProfile.identity.includes('ai_agent.dll'), false);
+
+  // A changed allowlisted AAD digest must not reuse the cached profile.
+  assert.throws(
+    () => readNativeCredentialProfile({
+      appDir: install.appDir,
+      builds: {
+        [HARNESS_ONLY_VERSION]: { ...install.builds[HARNESS_ONLY_VERSION], aadSha256: '0'.repeat(64) },
+      },
+    }),
+    throwsCode('trae_credential_build_unsupported'),
+  );
+});
+
+test('finds the harness-only AAD instruction across the 1 MiB scan boundary', (t) => {
+  const prefix = `${KEY_HEX}${SALT_HEX}`;
+  const chunk = 1024 * 1024;
+  const split = 11;
+  const instruction = aadInstructionBytes(AAD);
+  const paddingLength = chunk - split
+    - Buffer.byteLength(prefix, 'ascii')
+    - Buffer.byteLength(HARNESS_MARKER, 'ascii');
+  const harness = harnessOnlyBytes(prefix, HARNESS_MARKER, { between: 'p'.repeat(paddingLength) });
+  assert.equal(harness.indexOf(instruction), chunk - split);
+  const install = fakeHarnessOnlyInstall(t, { harness });
+  const profile = readNativeCredentialProfile({ appDir: install.appDir, builds: install.builds });
+  assert.deepEqual(profile.key, expectedKey());
+  assert.equal(profile.aad.toString('ascii'), AAD);
+  assert.equal(profile.aadSha256, sha256Hex(Buffer.from(AAD, 'ascii')));
+});
+
+test('rejects malformed, missing, duplicated or unallowlisted harness-only AAD profiles', (t) => {
+  const prefix = `${KEY_HEX}${SALT_HEX}`;
+
+  const missingInstruction = fakeHarnessOnlyInstall(t, {
+    harness: harnessOnlyBytes(prefix, HARNESS_MARKER, { aadRepeat: 0 }),
+  });
+  assert.throws(
+    () => readNativeCredentialProfile({ appDir: missingInstruction.appDir, builds: missingInstruction.builds }),
+    throwsCode('trae_credential_profile_unknown'),
+  );
+
+  const duplicatedInstruction = fakeHarnessOnlyInstall(t, {
+    harness: harnessOnlyBytes(prefix, HARNESS_MARKER, { aadRepeat: 2 }),
+  });
+  assert.throws(
+    () => readNativeCredentialProfile({ appDir: duplicatedInstruction.appDir, builds: duplicatedInstruction.builds }),
+    throwsCode('trae_credential_profile_unknown'),
+  );
+
+  const nonDigits = 'abcdefghij';
+  const malformedInstruction = fakeHarnessOnlyInstall(t, {
+    harness: harnessOnlyBytes(prefix, HARNESS_MARKER, { aad: nonDigits }),
+    aad: nonDigits,
+  });
+  assert.throws(
+    () => readNativeCredentialProfile({ appDir: malformedInstruction.appDir, builds: malformedInstruction.builds }),
+    throwsCode('trae_credential_profile_unknown'),
+  );
+
+  const missingMarker = fakeHarnessOnlyInstall(t, {
+    harness: Buffer.concat([
+      Buffer.from(prefix, 'ascii'),
+      aadInstructionBytes(AAD),
+    ]),
+  });
+  assert.throws(
+    () => readNativeCredentialProfile({ appDir: missingMarker.appDir, builds: missingMarker.builds }),
+    throwsCode('trae_credential_profile_unknown'),
+  );
+
+  const badShape = fakeHarnessOnlyInstall(t, { harnessPrefix: 'z'.repeat(84) });
+  assert.throws(
+    () => readNativeCredentialProfile({ appDir: badShape.appDir, builds: badShape.builds }),
+    throwsCode('trae_credential_profile_unknown'),
+  );
+
+  const valid = fakeHarnessOnlyInstall(t);
+  assert.throws(
+    () => readNativeCredentialProfile({
+      appDir: valid.appDir,
+      builds: {
+        [HARNESS_ONLY_VERSION]: { ...valid.builds[HARNESS_ONLY_VERSION], harness: '0'.repeat(64) },
+      },
+    }),
+    throwsCode('trae_credential_build_unsupported'),
+  );
+  assert.throws(
+    () => readNativeCredentialProfile({
+      appDir: valid.appDir,
+      builds: {
+        [HARNESS_ONLY_VERSION]: { ...valid.builds[HARNESS_ONLY_VERSION], aadSha256: '0'.repeat(64) },
+      },
+    }),
+    throwsCode('trae_credential_build_unsupported'),
+  );
+  assert.throws(
+    () => readNativeCredentialProfile({
+      appDir: valid.appDir,
+      builds: {
+        [HARNESS_ONLY_VERSION]: {
+          layout: 'harness-only',
+          harness: valid.builds[HARNESS_ONLY_VERSION].harness,
+        },
+      },
+    }),
+    throwsCode('trae_credential_build_unsupported'),
+  );
+});
+
+test('reports a missing harness-only harness.dll as trae_installation_unavailable', (t) => {
+  const install = fakeHarnessOnlyInstall(t, { writeHarness: false });
+  assert.throws(
+    () => readNativeCredentialProfile({ appDir: install.appDir, builds: install.builds }),
+    throwsCode('trae_installation_unavailable'),
+  );
+});
+
+test('accepts an explicit dual-dll layout and infers it when omitted', (t) => {
+  const install = fakeInstall(t);
+  const builds = { [VERSION]: { layout: 'dual-dll', ...install.builds[VERSION] } };
+  const profile = readNativeCredentialProfile({ appDir: install.appDir, builds });
+  assert.deepEqual(profile.key, expectedKey());
+  assert.equal(profile.aad.toString('ascii'), AAD);
+  assert.equal(profile.aiAgentSha256, install.builds[VERSION].aiAgent);
 });
 
 test('rejects builds outside the allowlist or with mismatched digests', (t) => {
@@ -268,10 +472,47 @@ test('localCredential writes, reuses and repairs the native cache', (t) => {
   assert.equal(decodeCredential(repaired, profile), LOCAL_TOKEN);
   assert.equal(readJson(file).ak, repaired);
 
-  // A cache from another profile is regenerated too.
+  // A cache is reused whenever the current profile decrypts its envelope back
+  // to LOCAL_TOKEN; the recorded profile id is diagnostic, not a reuse gate.
   writeJson(file, { version: CRYPTO.cacheVersion, mode: 'native', profile: 'other-profile', ak: first });
-  assert.equal(decodeCredential(localCredential(file, { profile, mode: 'native' }), profile), LOCAL_TOKEN);
+  assert.equal(localCredential(file, { profile, mode: 'native' }), first);
+  assert.equal(readJson(file).profile, 'other-profile');
+  assert.equal(decodeCredential(readJson(file).ak, profile), LOCAL_TOKEN);
+
+  // An envelope the current profile cannot decrypt is regenerated.
+  const foreign = encodeCredential(LOCAL_TOKEN, { ...profile, key: Buffer.alloc(CRYPTO.keyBytes, 9) });
+  writeJson(file, { version: CRYPTO.cacheVersion, mode: 'native', profile: profile.id, ak: foreign });
+  const rotated = localCredential(file, { profile, mode: 'native' });
+  assert.notEqual(rotated, foreign);
+  assert.equal(decodeCredential(rotated, profile), LOCAL_TOKEN);
   assert.equal(readJson(file).profile, profile.id);
+  assert.equal(readJson(file).ak, rotated);
+});
+
+test('localCredential reuses a 3.6.20 cache under a compatible 3.6.38 profile', (t) => {
+  const dual = fakeInstall(t, { version: '3.6.20' });
+  const harnessOnly = fakeHarnessOnlyInstall(t, { version: HARNESS_ONLY_VERSION });
+  const dualProfile = readNativeCredentialProfile({ appDir: dual.appDir, builds: dual.builds });
+  const harnessOnlyProfile = readNativeCredentialProfile({
+    appDir: harnessOnly.appDir,
+    builds: harnessOnly.builds,
+  });
+  assert.notEqual(dualProfile.id, harnessOnlyProfile.id);
+  assert.deepEqual(dualProfile.key, harnessOnlyProfile.key);
+  assert.deepEqual(dualProfile.aad, harnessOnlyProfile.aad);
+
+  const file = path.join(createTempDir(t, 'credential-cache'), 'local-credential.json');
+  const cached = localCredential(file, { profile: dualProfile, mode: 'native' });
+  assert.equal(readJson(file).profile, dualProfile.id);
+  assert.equal(decodeCredential(cached, harnessOnlyProfile), LOCAL_TOKEN);
+
+  // Upgrade to 3.6.38: the existing envelope still decrypts to LOCAL_TOKEN, so
+  // it is reused verbatim instead of rotating AK and triggering model updates.
+  const reused = localCredential(file, { profile: harnessOnlyProfile, mode: 'native' });
+  assert.equal(reused, cached);
+  assert.equal(decodeCredential(reused, harnessOnlyProfile), LOCAL_TOKEN);
+  assert.equal(readJson(file).ak, cached);
+  assert.equal(readJson(file).profile, dualProfile.id);
 });
 
 test('localCredential reports an unreadable cache and unusable profiles', (t) => {

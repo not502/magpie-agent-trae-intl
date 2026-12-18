@@ -68,7 +68,7 @@ const UNINSTALL_ROOTS = Object.freeze([
 
 /**
  * @typedef {object} Product
- * @property {string} appVersion       e.g. "3.6.20" (never product.json `version`).
+ * @property {string} appVersion       e.g. "3.6.20" / "3.6.38" (never product.json `version`).
  * @property {string} vscodeVersion
  * @property {string} providerCode     Must be "i18n"; anything else is `trae_product_not_international`.
  * @property {string} packageType      Expected "TRAE_I18N".

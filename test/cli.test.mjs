@@ -4,6 +4,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
@@ -192,4 +193,42 @@ test('prints usage for --help and unknown commands', async () => {
   assert.equal(unknown.code, 1);
   assert.equal(unknown.stdout, '');
   assert.match(unknown.stderr, /Usage: magpie-trae-intl/);
+});
+
+test('doctor keeps the hot-refresh allowlist separate from the credential allowlist', async (t) => {
+  const home = createTempDir(t, 'cli-home');
+  for (const [version, expected] of [['3.6.38', 'unsupported'], ['3.6.20', 'off']]) {
+    const installDir = createTempDir(t, 'cli-doctor');
+    const appDir = path.join(installDir, 'resources', 'app');
+    fs.mkdirSync(appDir, { recursive: true });
+    fs.writeFileSync(path.join(installDir, 'Trae.exe'), 'test-only-exe');
+    writeJson(path.join(appDir, 'product.json'), {
+      applicationName: 'trae',
+      providerCode: 'i18n',
+      packageType: 'TRAE_I18N',
+      appVersion: version,
+    });
+    const result = await runCli(['doctor'], {
+      env: {
+        USERPROFILE: home,
+        HOME: home,
+        // resolveDataDirs prefers an absolute APPDATA over HOME; isolate it so
+        // doctor's readSession() can only look under the temporary home.
+        APPDATA: home,
+        LOCALAPPDATA: home,
+        [ENV.appOverride]: installDir,
+      },
+    });
+    assert.equal(result.timedOut, false, version);
+    assert.equal(result.code, 0, version);
+    assert.equal(result.stderr, '', version);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.product.appVersion, version);
+    assert.equal(report.product.providerCode, 'i18n');
+    assert.equal(report.credential.buildAllowed, true, version);
+    assert.equal(report.clientRefresh, expected, version);
+    assert.equal(report.session.signedIn, false, version);
+    assert.equal(report.session.deviceKeys, 0, version);
+    assertNoSecrets(result);
+  }
 });

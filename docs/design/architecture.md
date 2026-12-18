@@ -1,12 +1,12 @@
 # magpie-agent-trae-intl — 架构设计
 
-> 状态：0.1.0 骨架对应的设计基线。实现者只允许在**不改变本文与 `interfaces.md` 契约**的前提下填充模块体。
+> 状态：0.1.0 实现对应的设计基线。实现者只允许在**不改变本文与 `interfaces.md` 契约**的前提下填充模块体。
 >
-> 目标环境：Windows 10/11 x64、Trae 国际版 **3.6.20**、Magpie **0.1.4596**、Node ≥ 20（Bun 宿主）。
+> 目标环境：Windows 10/11 x64、Trae 国际版 **3.6.20（dual-dll 凭据布局）/ 3.6.38（harness-only 凭据布局）**、Magpie **0.1.4596**、Node ≥ 20（Bun 宿主）。
 >
-> 依据：开发期间对本机已安装客户端与宿主的只读核对——CN 参考插件 v0.3.4 的逐文件拆解、国际版 3.6.20 客户端/模型管理协议、Magpie Agent 插件的宿主契约。调研过程文档属内部材料，不随本仓库发布；本文保留核对结论，不保留指向它们的引用。
+> 依据：开发期间对本机已安装客户端与宿主的只读核对——CN 参考插件 v0.3.4 的逐文件拆解、国际版 3.6.20 / 3.6.38 客户端/模型管理协议、Magpie Agent 插件的宿主契约。调研过程文档属内部材料，不随本仓库发布；本文保留核对结论，不保留指向它们的引用。
 >
-> 本文不新增任何运行时验证；本文的"已核实"只指开发期间核对过的证据。实际执行过的检查见 §13。
+> 本文不新增任何运行时验证；本文的"已核实"只指开发期间核对过的证据。实际执行过的检查见 §13；尚未做端到端验证的边界见 §13.2 与 §13.4。
 
 ---
 
@@ -30,7 +30,7 @@
 - 不移植 CN 的取消竞态补丁（只有 3.4.18 的锚点证据，参考实现未在其他构建复现）。
 - 不支持 macOS/Linux；本设计沿用 Windows 路径、`x-device-type: windows`、`windowsHide` 假设。
 - 不实现 Magpie 宿主侧、不写 `connection.json`（宿主写，插件只读）。
-- 不承诺 `out/main.js` 热补丁在真实客户端里的运行行为（只做了临时副本的 `node --check`）。
+- 不承诺 `out/main.js` 热补丁在真实客户端里的运行行为（3.6.20 在热刷新允许表内但只做了临时副本的 `node --check`；3.6.38 不在热刷新允许表内）。
 
 ---
 
@@ -43,12 +43,12 @@
 | D3 | 配置目录 / 端口 | `~/.config/magpie-trae-intl`、`127.0.0.1:3499` | 与 CN 版并存不抢端口/目录；`magpie.options.port` 只是编辑框初值 |
 | D4 | 回环标记 | `magpie-trae-intl-local-bridge-v1` | 公开常量，不是上游密钥；桥的准入边界不依赖它保密 |
 | D5 | 复用范围 | 桥、恢复日志状态机、指纹、锁、revision 复用 CN 设计；只替换“适配器常量” | 沿用 CN 参考实现的适配层/协议层/状态层三层切分 |
-| D6 | 目录读取 | 默认 `batch_get_detail_param`（POST）；`model_list` 仅在显式策略下使用 | `model_list` 是 GET 且带请求体（国际版生成客户端静态定义），`fetch` 禁止 GET 带 body；见 §5.3.2 |
-| D7 | 客户端热刷新 | 默认**关闭**，仅 `options.clientRefresh` 或 `MAGPIE_TRAE_INTL_CLIENT_REFRESH=1` 开启 | 3.6.20 只做过临时副本的语法检查，未在安装目录运行 |
+| D6 | 目录读取 | 默认 `batch_get_detail_param`（POST）；`model_list` 仅在显式策略下使用 | `model_list` 是 GET 且带请求体（国际版生成客户端静态定义），`fetch` 禁止 GET 带 body；3.6.38 实测返回 400 / 业务码 4001，见 §5.3.2 |
+| D7 | 客户端热刷新 | 默认**关闭**，仅 `options.clientRefresh` 或 `MAGPIE_TRAE_INTL_CLIENT_REFRESH=1` 开启 | 热刷新允许表当前仅 3.6.20（只做过临时副本语法检查，未在安装目录运行）；3.6.38 不在表内，拒绝安装 |
 | D8 | `/health` | 无鉴权但默认脱敏：不返回模型 id/名称；CLI `models` 改用带标记的 `/v1/models` | CN 参考实现的 `/health` 暴露模型名，是已知风险 |
 | D9 | 凭据模式 | 默认 `native`（AES-256-GCM 封套）；`plaintext` 仅显式 opt-in | CN 参考实现的因果链证明明文 AK 会在聊天时失败；国际版未验证，故保留开关但默认关闭 |
-| D10 | 模型 id | 默认按**数字**发送 `id`/`custom_model_id`；`idType:'string'` 仅作探针回退 | 2026-11-21 实测：update 拒绝字符串 id（400），数字 id 200；CN 同为 `Number` |
-| D11 | 构建门控 | 仅 3.6.20 的 `harness.dll`/`ai_agent.dll`/`out/main.js` 哈希在允许表 | 哈希在本机只读测量；换版本必须重测 |
+| D10 | 模型 id | 默认按**数字**发送 `id`/`custom_model_id`；`idType:'string'` 仅作探针回退 | 2026-11-21 实测：update 拒绝字符串 id（400），数字 id 200；3.6.38 目录回读 `custom_model_id` 同为 number；CN 同为 `Number` |
+| D11 | 构建门控 | 凭据允许表 `VERIFIED_BUILDS` 按版本声明 `layout`：3.6.20 为 `dual-dll`（`harness`/`aiAgent`/`mainJs`/`mainJsSize`），3.6.38 为 `harness-only`（`harness`/`aadSha256`/`mainJs`/`mainJsSize`，其中 `mainJs`/`mainJsSize` 仅为测量元数据）；热刷新允许表 `MAIN_SHA256_TABLE` 独立维护，当前仅含 3.6.20，不自动吸收凭据允许表的全部版本 | 哈希在本机只读测量；换版本必须重测；3.6.38 热刷新运行时未验证（`out/main.js` 无 notifier 要求的字面 `vscode-file://vscode-app/` 前缀） |
 | D12 | 取消补丁 | 不实现 | 只有 3.4.18 锚点证据 |
 
 ---
@@ -64,10 +64,10 @@
                 ▼                               ▼
    ~/.config/magpie-trae-intl/            Trae 安装目录 + 用户数据
      connection.json  (宿主写)              resources/app/product.json
-     managed-models.json                    modules/ai-agent/{harness,ai_agent}.dll
-     local-credential.json                  %APPDATA%/Trae/User/globalStorage/storage.json
-     sync-status.json                     （全部只读；客户端补丁是唯一例外，默认关）
-     model-sync.lock
+     managed-models.json                    modules/ai-agent/harness.dll
+     local-credential.json                  modules/ai-agent/ai_agent.dll（仅 3.6.20）
+     sync-status.json                       %APPDATA%/Trae/User/globalStorage/storage.json
+     model-sync.lock                        （全部只读；客户端补丁是唯一例外，默认关）
                 │
                 │ 读 connection + credential
                 ▼
@@ -92,10 +92,10 @@
 
 | 文件 | 所有者 | 职责 | 允许依赖 |
 | --- | --- | --- | --- |
-| `src/constants.mjs` | 架构（冻结） | 唯一常量源：身份、端口、主机表、枚举、允许表、上限 | 无（纯数据） |
+| `src/constants.mjs` | 架构（冻结） | 唯一常量源：身份、端口、主机表、枚举、按版本构建允许表/凭据布局、AAD 指令模式、上限 | 无（纯数据） |
 | `src/paths.mjs` | A | 目录/安装发现、`product.json` 归一化 | `constants` |
 | `src/session.mjs` | B | 登录态读取、请求头构造 | `constants`、`vendor/codec`、`paths`(类型) |
-| `src/credential.mjs` | B | DLL 派生 profile、GCM 编解码、本地 AK 缓存 | `constants`、`paths`(类型) |
+| `src/credential.mjs` | B | 按版本布局（`dual-dll`/`harness-only`）派生 profile、GCM 编解码、本地 AK 缓存 | `constants`、`paths`(类型) |
 | `src/api.mjs` | B | Trae 云端目录 + CRUD、origin 选择 | `constants`、`session`(类型) |
 | `src/state.mjs` | A | 原子读写、锁、路径别名 | `constants`、`paths` |
 | `src/sync.mjs` | B | 恢复日志状态机、期望/释放循环、revision | `api`、`credential`、`state`、`session` |
@@ -212,11 +212,11 @@ notifier（可选）读 status → 向匹配窗口广播 → 客户端自行重�
 
 | 策略 | 传输 | 适用 | 风险 |
 | --- | --- | --- | --- |
-| `batch`（默认） | `POST /api/ide/v1/batch_get_detail_param`，body 取 `BATCH_DEFAULTS`，**默认不带 `Request` 封套**（仅 `envelope:true` 探针时附加） | 与 3.6.20 原生 `model_mgr.rs` 同一路径 | 响应层级 `function_configs` 可能是对象而非 CN 的数组；`custom_config` 可能是 JSON 字符串 |
-| `model_list`（备选） | `GET /api/ide/v1/model_list?type=`，**body 含 `Request`** | 条目是扁平结构 | WHATWG `fetch` **禁止 GET 带 body**，必须用 `node:http` 专用传输；服务端是否容忍空 body 未验证 |
-| `auto` | 先 batch，仅在 `trae_catalog_unknown` 时回退 model_list | 诊断/兼容 | 回退会多一次请求；不得在认证/网络错误时回退 |
+| `batch`（默认） | `POST /api/ide/v1/batch_get_detail_param`，body 取 `BATCH_DEFAULTS`，**默认不带 `Request` 封套**（仅 `envelope:true` 探针时附加） | 与 3.6.20 / 3.6.38 原生模型目录同一路径；3.6.38 默认体实测仍返回 200 | 响应层级 `function_configs` 可能是对象而非 CN 的数组；`custom_config` 在 3.6.38 为 object、旧构建可能是 JSON 字符串；3.6.38 `custom_model_id` 为 number 且不回显 `sk` |
+| `model_list`（备选） | `GET /api/ide/v1/model_list?type=`，**body 含 `Request`** | 条目是扁平结构；仅作探针/旧构建回退 | WHATWG `fetch` **禁止 GET 带 body**，必须用 `node:http` 专用传输；**3.6.38 实测返回 HTTP 400 / 业务码 4001（`trae_api_4001`）**；服务端是否容忍空 body 未验证 |
+| `auto` | 先 batch，仅在 `trae_catalog_unknown` 时回退 model_list | 诊断/兼容 | 回退会多一次请求；不得在认证/网络错误时回退；3.6.38 上回退会失败 |
 
-归一化目标见 `interfaces.md` 的 `CatalogEntry`：两种响应都必须还原出 `id / model / provider / name / ak / sk / baseURL / status / config / detail`。
+归一化目标见 `interfaces.md` 的 `CatalogEntry`：两种响应都必须还原出 `id / model / provider / name / ak / sk / baseURL / status / config / detail`。3.6.38 回读携带 `detail.model_hyper_params.max_tokens` / `prompt_max_tokens`、`custom_model_id` 为 number、`custom_config` 为 object 且不含 `sk`（归一为 `""`）。
 
 #### 5.3.3 期望/释放判定
 
@@ -241,7 +241,13 @@ fingerprint(entry) = JSON.stringify({
 })
 ```
 
-`config` 是解析后的 `custom_config` 对象；用它覆盖 CN 指纹漏掉的 `auth_type/region/custom_model_type` 等字段。`credential` 把 `ak` 与 `sk` 用 `\u0000` 分隔后拼接取哈希，**连 SK 一起覆盖**：目录返回 SK 时，用户对 SK 的手改也能被检测（实现见 `src/sync.mjs` 的 `fingerprint()`）。`id` 不进指纹（id 是身份，不是内容）。
+`config` 是解析后的 `custom_config` 对象（3.6.38 为 object，旧构建可能是 JSON 字符串）；指纹显式覆盖 `model/name/baseURL/status/provider/authType/configSource/customModelType/detail/config`，其中 `config` 在取哈希前剥离 `ak`/`sk`。`credential` 把 `ak` 与 `sk` 用 `\u0000` 分隔后拼接取哈希，**连 SK 一起覆盖**：目录返回 SK 时，用户对 SK 的手改也能被检测（3.6.38 不回显 SK，归一为空串；实现见 `src/sync.mjs` 的 `fingerprint()`）。`id` 不进指纹（id 是身份，不是内容）。
+
+期望比对（`desiredMatches`）在精确三元组 `(model, provider, baseURL)`、`ak`、显示名、`status`、`multimodal`、`max_turn` 之外，比较目录回显的 `model_hyper_params`：
+
+- 3.6.20 回显 `thinking_enable` / `reasoning_param`，不回显 `max_tokens` / `prompt_max_tokens`；
+- 3.6.38 还会回显 `max_tokens` / `prompt_max_tokens`，因此这些请求字段只要出现在回读中就会被比较，不一致会触发 update；
+- 未回显的请求字段跳过（无法验证，也避免与服务端保留值形成更新死循环）；`thinking_enable` 请求为 `0` 时允许回显为缺失或 `0`，请求为 `1` 时必须回显 `1`；`reasoning_param` 必须与请求一致。
 
 ### 5.4 热刷新（可选）
 
@@ -259,21 +265,35 @@ window.send('vscode:main::sandbox-icubeModelManagementChange',
 
 国际版的自身调用只发 `{detail:{type,model,openSource}}`，消费方只把事件当“需要刷新”的信号、不读 payload。本插件发送**超集**，同时保留 `source/revision` 便于诊断。
 
+热刷新通道与载荷在 3.6.20 上实测；3.6.38 的 `out/main.js` 仍以单一 `//# sourceMappingURL` 锚点结尾，但其中没有通知器要求的字面窗口前缀 `vscode-file://vscode-app/`（只有无斜杠的 origin 字符串与 authority=`vscode-app` 的 URI 构造），运行时窗口匹配未验证。因此热刷新允许表只含 3.6.20，3.6.38 在第一次写之前即被拒绝；3.6.20 的真实客户端加载时序、通道接收与运行行为也**尚未端到端验证**（仅临时副本语法检查），默认关闭策略不变。
+
 ### 5.5 凭据派生
 
 ```
-product.json.appVersion ──必须在 VERIFIED_BUILDS──▶ 目标 DLL 路径
-harness.dll：标记 "key too shortrandom too short" 前 84 个 hex → h
-ai_agent.dll：标记 "apps\icube_server_rs\crates\llm-client\src\crypto\crypto.rs" 前 94 个 hex → a
-校验：h 匹配 ^[0-9a-f]{84}$；a 匹配 ^[0-9a-f]{64}[0-9]{10}[0-9a-f]{20}$；
-      a[0:64] === h[0:64]；a[74:94] === h[64:84]
+product.json.appVersion ──必须在 VERIFIED_BUILDS──▶ 按 layout 选择派生路径
+├─ dual-dll（3.6.20）
+│  harness.dll：标记 "key too shortrandom too short" 前 84 个 hex → h
+│  ai_agent.dll：标记 "apps\icube_server_rs\crates\llm-client\src\crypto\crypto.rs" 前 94 个 hex → a
+│  校验：h 匹配 ^[0-9a-f]{84}$；a 匹配 ^[0-9a-f]{64}[0-9]{10}[0-9a-f]{20}$；
+│        a[0:64] === h[0:64]；a[74:94] === h[64:84]
+│  AAD = ASCII(a[64:74])（10 位十进制）
+└─ harness-only（3.6.38）
+   仅扫描 modules/ai-agent/harness.dll（无 ai_agent.dll 依赖；若存在也被忽略）
+   harness.dll：标记 "key too shortrandom too short" 前 84 个 hex → h
+   校验：h 匹配 ^[0-9a-f]{84}$；AAD 由唯一指令模式
+         48 B8 <8 ASCII digits> 48 89 44 24 20 66 C7 44 24 28 <2 ASCII digits>
+         提取（共 10 个 ASCII 十进制字节）；SHA-256(AAD) 必须等于允许表的 aadSha256
+
 key = hex(h[0:64])（32B）；salt = hex(h[64:84])（10B）；key[0..8) ^= salt[0..8)；擦除 salt
-AAD = ASCII(a[64:74])（10 位十进制）
 ```
 
-- 两个整文件 SHA-256 必须分别命中允许表；任何不符 → 失败关闭。
-- 扫描用 1 MiB 分块 + 跨块标记窗口，内存有界；**不使用固定偏移**（偏移是构建相关的）。
-- 空 SK 与 AK 使用同一封套布局：`base64(nonce[12] || ct || tag[16])`，空串 → 40 个 base64 字符。国际版只验证了 AK，因此 `sk` 的编码封装默认开启但在诊断里标记为未验证。
+- 每个凭据允许表项必须声明 `layout`：`dual-dll`（3.6.20，含 `harness`/`aiAgent`/`mainJs`/`mainJsSize`）或 `harness-only`（3.6.38，含 `harness`/`aadSha256`/`mainJs`/`mainJsSize`，无 `aiAgent`）。其中 `mainJs`/`mainJsSize` 仅作本机测量元数据，不授予热刷新权限（热刷新只读取独立维护的 `MAIN_SHA256_TABLE`）。版本不在表、layout 未知或缺少该 layout 必需字段 → `trae_credential_version_unsupported` / `trae_credential_build_unsupported`，失败关闭。
+- 整文件 SHA-256 必须命中允许表：dual-dll 校验 `harness` 与 `aiAgent` 两个文件，harness-only 只校验 `harness`；任何不符 → `trae_credential_build_unsupported`。
+- harness-only 的 AAD 指令模式在 harness.dll 全文件中必须恰好出现 1 次且 10 个字节全为 ASCII 数字；缺失、重复或非数字 → `trae_credential_profile_unknown`；其 SHA-256 不等于 `aadSha256` → `trae_credential_build_unsupported`。缺失必需的 DLL → `trae_installation_unavailable`。
+- 缓存 identity 只包含该 layout 需要的文件（harness-only 只跟踪 `harness.dll`）；profile 的 `id` 仍为 `trae-intl-<version>:<harnessSha256>`，harness-only 的 `aiAgentSha256` 为 `null` 并记录 `aadSha256`。
+- `localCredential` 复用以当前 profile 能把缓存的 `ak` 解密回 `LOCAL_TOKEN` 为准，不比较 profile id：3.6.20 与 3.6.38 派生出的 key/AAD 一致，升级后直接复用旧封套，避免无谓轮换 AK 触发对所有既有模型的更新。
+- 扫描用 1 MiB 分块 + 跨块窗口，内存有界；**不使用固定偏移**（偏移是构建相关的）。仓库与文档绝不保存真实 AAD 明文，只保存通用指令模式字节与 `aadSha256` 摘要。
+- AEAD 与封套参数不变：AES-256-GCM，key 32B、AAD 10B、nonce 12B、tag 16B；空 SK 与 AK 使用同一封套布局 `base64(nonce[12] || ct || tag[16])`，空串 → 40 个 base64 字符。国际版只验证了 AK，因此 `sk` 的编码封装默认开启但在诊断里标记为未验证。
 
 ---
 
@@ -335,8 +355,8 @@ pending = null
 | 启动 | 端口被占 | 每 2 s 重试；非 `EADDRINUSE` 只打印一次通用提示 |
 | 启动 | 同步器失败 | 后台写 `sync-status.json = pending`，入口仍返回 `{}` |
 | 会话 | 未登录 / token 过期 / 设备键不唯一 | `trae_not_signed_in` / `trae_sign_in_expired` / `trae_device_unavailable`；零写入 |
-| 凭据 | 版本/哈希/形状不符 | `trae_credential_version_unsupported` / `_build_unsupported` / `_profile_unknown`；零写入，绝不猜测 key |
-| 目录 | 响应形状未知 | `trae_catalog_unknown`；auto 策略可回退一次 model_list |
+| 凭据 | 版本/布局/哈希/形状/AAD 模式不符 | `trae_credential_version_unsupported` / `_build_unsupported` / `_profile_unknown`；零写入，绝不猜测 key |
+| 目录 | 响应形状未知 | `trae_catalog_unknown`；auto 策略可回退一次 model_list（3.6.38 上会得到 `trae_api_4001`） |
 | 目录 | 分组 `error_code` | `trae_catalog_<code>`；零写入 |
 | CRUD | HTTP 非 2xx / `code !== 0` | `trae_api_<code|status>`；pending 保留 |
 | CRUD | 回读不确认 | `trae_model_{create,update,delete,restore}_unverified`；pending 保留 |
@@ -356,19 +376,19 @@ pending = null
 | 用户数据目录 | `%APPDATA%/Trae CN`、`~/.trae-cn` | `%APPDATA%/Trae`、`~/.trae` | `product.json` 的 `dataFolderName=.trae` |
 | 模型 API origin | `https://trae-api-cn.mchost.guru` | `https://<region host>`，SG=`coresg-normal.trae.ai`、normal=`core-normal.trae.ai`、US=`coreva-normal.trae.ai`、USTTP=`core-normal.traeapi.us` | 国际版 `product.json` bootConfig |
 | origin 选择依据 | 源码常量 | `userRegion.region` → `bootConfig.agent`，缺失回退 `normal`；**不是** `auth.host` | 国际版生成客户端定义 + 完成日志实测 |
-| 目录接口 | `batch_get_detail_param`，CN 的 5 个 `functions` | 默认 batch，`functions` 可配置（生成客户端示例 `['chat','builder']`）；备选 `model_list` | CN 源码；国际版生成客户端定义与 2026-11-21 实测 |
-| 响应层级 | `function_configs` 为数组，元素含 `config_info_list` | `function_configs` 可能是**对象**（按 function 名）；`custom_config` 可能是 JSON 字符串；`custom_model_id` 在顶层条目 | 国际版 2026-11-21 实测响应 |
-| 请求封套 | 无 | 目录调用**默认不带** `Request`（`envelope` 默认关，仅探针开）；CRUD 生成客户端不带 | 已实测（2026-11-21）：带 `Request` 400、无 `Request` 200（§13.2） |
-| 模型 id | `Number(entry.id)` | 默认数字 id；`idType:'string'` 仅作探针回退 | 国际版实测（§14.1） |
+| 目录接口 | `batch_get_detail_param`，CN 的 5 个 `functions` | 默认 batch，`functions` 可配置（生成客户端示例 `['chat','builder']`）；备选 `model_list` 仅作探针/旧构建回退（3.6.38 实测 HTTP 400 / 业务码 4001） | CN 源码；国际版生成客户端定义与 2026-11-21 实测；3.6.38 只读实测 |
+| 响应层级 | `function_configs` 为数组，元素含 `config_info_list` | `function_configs` 可能是**对象**（按 function 名）；`custom_config` 在 3.6.38 为 object（含 `is_custom_base_url` / `is_custom_model_id`），旧构建可能是 JSON 字符串；`custom_model_id` 在 3.6.38 为 number；3.6.38 回读 `detail` 含 `max_tokens` / `prompt_max_tokens` / `max_turn` 且不回显 `sk` | 国际版 2026-11-21（3.6.20）与 3.6.38 只读实测响应 |
+| 请求封套 | 无 | 目录调用**默认不带** `Request`（`envelope` 默认关，仅探针开）；CRUD 生成客户端不带 | 已实测（2026-11-21）：带 `Request` 400、无 `Request` 200（§13.2）；3.6.38 再次确认默认体 200、带封套仍被拒 |
+| 模型 id | `Number(entry.id)` | 默认数字 id；`idType:'string'` 仅作探针回退；3.6.38 回读 `custom_model_id` 为 number | 国际版实测（§14.1）与 3.6.38 只读回读 |
 | `custom_model_type` | `''` | `''`（UI 的 `other`，选择 other 时省略/空） | 国际版 UI 定义 |
 | 思考参数 | `reasoning_effort` | 同；按 provider 有默认映射表 | 国际版 UI 默认映射 |
-| 凭据版本白名单 | 3.4.18 / 3.4.20 | 3.6.20 | 两侧各自客户端的本机只读测量 |
-| `main.js` 哈希 | 3.4.18 / 3.4.20 | 3.6.20 单一构建，`3381118 B` | 本机只读测量（见 `src/constants.mjs`） |
-| 热刷新安装 | 默认开启 | **默认关闭**（D7），可显式开启/还原 | 3.6.20 仅做过临时副本语法检查 |
+| 凭据版本白名单 | 3.4.18 / 3.4.20 | 3.6.20（`dual-dll`）/ 3.6.38（`harness-only`） | 两侧各自客户端的本机只读测量 |
+| `main.js` 哈希 | 3.4.18 / 3.4.20 | 3.6.20（`3381118 B`，在热刷新允许表内）；3.6.38（`4068418 B`，仅测量元数据，不在热刷新允许表内） | 本机只读测量（见 `src/constants.mjs`） |
+| 热刷新安装 | 默认开启 | **默认关闭**（D7），可显式开启/还原；热刷新允许表当前仅 3.6.20，3.6.38 拒绝安装 | 3.6.20 仅临时副本语法检查；3.6.38 无 notifier 要求的字面窗口前缀，运行时未验证 |
 | 刷新载荷 | `{detail:{source,revision}}` | 超集 `{type,model,openSource,source,revision}` | 国际版完成日志实测 |
-| 刷新通道 | 同名 | 同名（3.6.20 仍存在） | 国际版 3.6.20 实测 |
+| 刷新通道 | 同名 | 同名（3.6.20 实测；3.6.38 仅静态确认 `out/main.js` 仍有单一 `sourceMappingURL` 锚点，窗口前缀未核对，不在热刷新允许表） | 国际版 3.6.20 实测与 3.6.38 静态核对 |
 | `/health` | 返回模型 id/名称 | 默认脱敏；模型目录走带标记的 `/v1/models` | CN 的公开 `/health` 是已知风险 |
-| 账号/设备头 | 带 `x-uid`、`x-cloudide-token` | 不发 `x-uid`、不发 `x-cloudide-token`；只发 JWT + 设备/版本/区域头 | 最小化凭据面，见 `interfaces.md` §3.2 |
+| 账号/设备头 | 带 `x-uid`、`x-cloudide-token` | 不发 `x-uid`、不发 `x-cloudide-token`；只发 JWT + 设备/版本/区域头；3.6.38 会话头字段兼容（`x-app-version` / `x-ide-version=3.6.38`、`x-ide-version-code=20260212`） | 最小化凭据面，见 `interfaces.md` §3.2；3.6.38 只读核对 |
 | 取消补丁 | 有（3.4.18） | 无 | D12 |
 
 **刻意保持不变**（复用 CN 的成熟部分）：桥的准入顺序、原始流管道、状态码透传、pending FSM、created/adopted 二分、账号绑定、锁、revision、退出补偿。
@@ -381,16 +401,16 @@ pending = null
 
 | 级别 | 例子 | 规则 |
 | --- | --- | --- |
-| 公开 | 包名、版本、端口、回环标记、主机名、构建哈希、通道名 | 可进文档/测试/日志 |
+| 公开 | 包名、版本、端口、回环标记、主机名、构建哈希与 `aadSha256` 摘要、通道名 | 可进文档/测试/日志 |
 | 本机敏感 | 安装路径、模型 id/名称、`connection.json`（含 gatewayKey）、`managed-models.json`、`local-credential.json` | 可落盘（`0600`），**不进** `/health` 默认输出、不进错误消息、不进 issue 模板 |
-| 永不落盘/输出 | JWT、refreshToken、userId、deviceId、DLL key/salt/AAD、明文 AK/SK、gatewayKey 副本 | 只存在于内存；调试打印前必须白名单化 |
+| 永不落盘/输出 | JWT、refreshToken、userId、deviceId、DLL key/salt/AAD 明文、明文 AK/SK、gatewayKey 副本 | 只存在于内存；调试打印前必须白名单化 |
 
 ### 10.2 边界
 
 1. **回环标记不是密钥**：它只在本机回环有效；真正的边界是回环监听 + 无 Origin + Host 校验 + 模型白名单 + 只向本机 Magpie 发送 `gatewayKey`。
 2. **`gatewayKey`**：只从 `connection.json` 读进内存，只写入上游请求头；桥的错误、日志、`/health`、`sync-status.json` 一律不含它。
 3. **`/health` 脱敏**：默认不返回模型 id/名称；`?models=1` 也不返回（只有 `/v1/models` 在带标记时返回）。CN 参考实现的公开 `/health` 是已知风险，本设计主动收窄。
-4. **`local-credential.json`**：内容是用本机 DLL 派生密钥加密的回环标记；离开本机不可解。仍按凭据文件权限处理（`0700`/`0600`），且 `profile` 变更时重新编码。
+4. **`local-credential.json`**：内容是用本机 DLL 派生密钥加密的回环标记；离开本机不可解。仍按凭据文件权限处理（`0700`/`0600`）；仅当当前 profile 无法把缓存封套解密回 `LOCAL_TOKEN` 时才重新编码（兼容构建升级不轮换 AK）。
 5. **恢复日志的 `before`** 含服务器返回的 ak 封套（密文）。它用于还原接管条目；不还原就无法把用户原来的模型配置放回去。该文件必须按凭据处理。
 6. **错误消息**：只允许机器码；上游响应体不进入错误消息（可能含账户信息）。桥对客户端只回通用文案。
 7. **测试夹具**：只用合成封套与明显假值（如 `test-only-placeholder`）；不得使用真实 `storage.json`、真实 DLL 派生结果或真实 gatewayKey。
@@ -405,7 +425,7 @@ pending = null
 | 恶意插件读配置目录 | 文件 `0600` | 同用户进程可读（平台限制） |
 | 恶意模型把桥当开放代理 | 只允许 `connection.models`；只转发到 `connection.baseURL` | 无 |
 | 日志泄漏 | 白名单码、无响应体、`/health` 脱敏 | 用户自行上传 `connection.json` 的风险需文档提示 |
-| 未验证客户端被补丁 | 版本 + 哈希双门控；默认关闭 | 3.6.20 运行时未验证 |
+| 未验证客户端被补丁 | 凭据/热刷新两张允许表分离；热刷新按版本 + `main.js` 哈希门控；默认关闭 | 热刷新允许表仅 3.6.20（运行时未验证）；3.6.38 拒绝安装 |
 
 ---
 
@@ -464,14 +484,16 @@ pending = null
 
 | 事实 | 证据 |
 | --- | --- |
-| 本机 Trae 国际版 3.6.20，`providerCode=i18n`，`packageType=TRAE_I18N` | 本机安装目录的 `product.json` |
-| 三个文件的大小与 SHA-256（两个 DLL + `out/main.js`） | 本机 `sha256sum` 实际运行 |
-| `storage.json` 的 codec 可解码，字段与区域值取值 | 本机 `storage.json` 实际解码 |
-| AK 的 AES-256-GCM 布局与两个正向样本、两个负向对照 | 本机样本验证 |
+| 本机 Trae 国际版 3.6.20（`providerCode=i18n`、`packageType=TRAE_I18N`）与 3.6.38 的安装元数据 | 本机安装目录的 `product.json` |
+| 3.6.20 的 `harness.dll` / `ai_agent.dll` / `out/main.js` 与 3.6.38 的 `harness.dll` / `out/main.js` 大小与 SHA-256；3.6.38 `aadSha256` AAD 摘要 | 本机只读测量（值见 `src/constants.mjs`） |
+| 3.6.38 安装布局：`modules/ai-agent` 只有 `harness.dll`，无 `ai_agent.dll`；`out/main.js` 末尾仍有唯一 `sourceMappingURL` | 本机安装目录只读核对 |
+| `storage.json` 的 codec 可解码，字段与区域值取值；3.6.38 会话头兼容（`Cloud-IDE-JWT`、`x-app-version` / `x-ide-version=3.6.38`、`x-ide-version-code=20260212`、`x-user-region=SG`） | 本机 `storage.json` 实际解码与 3.6.38 只读核对 |
+| 凭据布局：3.6.20 双 DLL / 94 位前缀 / AAD=`prefix[64:74]`；3.6.38 harness-only / 84 位前缀 / 唯一 AAD 指令模式 + `aadSha256`；AES-256-GCM 封套参数一致 | 本机只读测量与 DLL 凭据派生/封套往返核对（合成夹具见 `test/credential.test.mjs`） |
+| 3.6.38 模型目录：默认 `batch_get_detail_param` 请求体返回 200；`GET model_list?type=` 返回 HTTP 400 / 业务码 4001；回读 `custom_model_id` 为 number、`custom_config` 为 object、含 `max_tokens`/`prompt_max_tokens`、无 `sk` | 3.6.38 只读实测响应 |
 | 模型管理端点/字段名（生成客户端静态字符串） | 国际版生成客户端定义 |
 | 原生模型服务方法表与 `model_mgr.rs` 使用 batch | 国际版客户端静态字符串 |
-| 热刷新通道名与转发路径 | 国际版完成日志实测 |
-| `out/main.js` 追加 `import()` 通过 `node --check` | 临时副本实际运行 |
+| 热刷新通道名与转发路径 | 国际版 3.6.20 完成日志实测；3.6.38 仅静态确认插桩锚点，且其 `out/main.js` 没有通知器要求的字面窗口前缀 `vscode-file://vscode-app/` |
+| `out/main.js` 追加 `import()` 通过 `node --check` | 3.6.20 / 3.6.38 临时副本实际运行 |
 | 安装发现顺序与 PowerShell 脚本结果 | 本机 PowerShell 实测 |
 | Magpie 对 agent/connect/library/options 的契约 | Magpie 0.1.4596 宿主行为核对与官方插件文档 |
 
@@ -479,32 +501,34 @@ pending = null
 
 | 缺口 | 兜底 |
 | --- | --- |
-| ~~模型 API 的线上报文~~ 已实测（2026-11-21）：`coresg-normal.trae.ai` + 现有请求头对 CN 形态请求体返回 200；2xx 响应无 `code` 字段（原 CN 判定会误报 `trae_api_200`，已修复）；自定义模型回读只含 `model_name/provider/base_url/ak/status/thinking_enable/reasoning_param/max_turn/multimodal/display_name`，不含 `max_tokens/prompt_max_tokens/sk/config_detail`，同步比对已改为只校验回读字段 |
-| ~~`Request` 封套是否必需~~ 已实测（2026-11-21）：`batch_get_detail_param` 对带 `Request` 的生成客户端变体返回 400，CN 形态无 `Request` 返回 200；`envelope` 默认已改为关，仅保留给探针 |
+| ~~模型 API 的线上报文~~ 已实测（2026-11-21，3.6.20；后于 3.6.38 只读复测）：`coresg-normal.trae.ai` + 现有请求头对 CN 形态请求体返回 200；2xx 响应无 `code` 字段（原 CN 判定会误报 `trae_api_200`，已修复）；3.6.20 回读只含 `model_name/provider/base_url/ak/status/thinking_enable/reasoning_param/max_turn/multimodal/display_name`，不含 `max_tokens/prompt_max_tokens/sk/config_detail`，故同步比对只校验回读字段。3.6.38 回读携带 `max_tokens`/`prompt_max_tokens`、`custom_model_id` 为 number、`custom_config` 为 object、无 `sk`；同步比对会覆盖所有回显字段（未回显的跳过） |
+| ~~`Request` 封套是否必需~~ 已实测（2026-11-21，3.6.20；3.6.38 复测确认）：`batch_get_detail_param` 对带 `Request` 的生成客户端变体返回 400，CN 形态无 `Request` 返回 200；`envelope` 默认已改为关，仅保留给探针 |
 | `FunctionConfig` 其余 4 个字段 | 解析只依赖已确认的 `config_info_list`；未知字段忽略 |
-| `custom_config` 的层级 | 解析器同时接受“条目顶层”和“`model_detail_list[]` 内”两种位置 |
+| `custom_config` 的层级 | 解析器同时接受“条目顶层”和“`model_detail_list[]` 内”两种位置；3.6.38 为 object，旧构建 JSON 字符串仍兼容 |
 | 非空 SK 的封套 | 不主动写非空 SK；还原时原样回传服务器给的值 |
-| `model_list` 的 GET body | 默认不走该策略；需要时用 `node:http` 专用传输 |
-| `out/main.js` 运行时补丁 | 默认关闭；只在哈希命中时安装；`restore-client` 永远可用 |
+| `model_list` 的 GET body | 默认不走该策略；3.6.38 实测返回 HTTP 400 / 业务码 4001，不作为可用路径；需要探针时仍用 `node:http` 专用传输，空 body 是否可行未验证 |
+| 3.6.38 写请求与端到端聊天 | 3.6.38 只做过只读核对（会话头/目录读取与回读形状/DLL 凭据派生与封套往返）；`add_custom_model` / `update_custom_model` 写请求、真实账号目录同步收敛、在 Trae 3.6.38 中选中模型聊天均**尚未端到端验证**；写请求契约目前沿用 3.6.20 实测形状 |
+| 3.6.38 真实客户端热刷新 | `out/main.js` 哈希/大小仅作为测量元数据记录，**不在热刷新允许表 `MAIN_SHA256` 中**：其 `out/main.js` 没有通知器要求的字面窗口前缀 `vscode-file://vscode-app/`（只有无斜杠 origin 字符串与 authority=`vscode-app` 的 URI 构造），窗口匹配运行时未验证；`installClientRefresh` 对 3.6.38 直接抛 `trae_client_refresh_build_unsupported`，`restoreClient` 返回 `absent`，`doctor` 报 `unsupported`；待核对后再单独纳入允许表 |
+| `out/main.js` 运行时补丁 | 仅 3.6.20 在热刷新允许表内且默认关闭、只在哈希命中时安装；3.6.38 不在表中、拒绝安装；`restore-client` 永远可用 |
 | notifier 能否 `require('electron')` | 注入 `options.electron`；失败只影响刷新，不影响桥/同步 |
 | 非 Windows | 明确不支持 |
 | `/health` 的实际风险等级 | 默认脱敏（比 CN 更严） |
 | 与 CN 插件并存 | 目录/端口/agent id 全部不同；不共享任何文件 |
 
-### 13.3 本次会话实际运行的检查
+### 13.3 最近一次文档/修复核对会话实际运行的离线检查
 
 | 命令 | 结果 |
 | --- | --- |
-| `npm run check`（`node scripts/check-syntax.mjs`） | `check-syntax: ok (19 file(s), node --check)` |
-| `npm test`（`node --test "test/**/*.test.mjs"`） | `tests 9 / pass 9 / fail 0` |
-| `npm run privacy` | `privacy: ok (31 file(s), 9 rule(s))` |
-| `npm run pack:check` | `npm pack --dry-run lists 20 file(s)` / `ok (runtime files only; no docs, tests, scripts or state)` |
+| `npm test`（`node --test "test/**/*.test.mjs"`） | `tests 125 / pass 125 / fail 0` |
+| `npm run check`（`node scripts/check-syntax.mjs`） | `check-syntax: ok (32 file(s), node --check)` |
+| `npm run privacy` | `privacy: ok (44 file(s), 15 rule(s))`（允许 7 处 test/fake/example/placeholder 匹配） |
+| `npm run pack:check` | `pack-check: npm pack --dry-run --json --ignore-scripts lists 23 file(s)` / `ok (runtime files only; no docs, tests, scripts, backups or local state)` |
 
-负向对照（同一会话内临时文件，跑完即删）：含 Windows 用户目录形式（`%USERPROFILE%\...`）与伪造 JWT 的文件被 privacy 报 2 条 finding、退出码 1；含 `const broken = ;` 的文件被 check-syntax 判失败、退出码 1。
+上表是本轮**文档/修复核对会话**实际运行的离线检查：该会话没有启动真实 Trae 客户端、没有向 Trae 云端发起读写请求、没有在安装目录安装补丁，也没有读取本机 Trae 登录态或真实模型凭据。
 
-除以上检查外，本次**没有**运行真实 Trae 客户端、没有调用 Trae 云端、没有安装补丁、没有读取任何真实凭据。
+3.6.38 的本机只读核对不是本轮文档/修复核对会话执行的，而是在此前独立的 **3.6.38 适配/只读核对会话**中完成（证据见 §13.1 / §13.2）：该会话只读测量了 3.6.38 安装布局、`harness.dll` / `out/main.js` 与 `aadSha256` 摘要，做了 DLL 凭据派生与封套往返核对，读取本机 `storage.json` 会话字段核对 3.6.38 会话头兼容，并只读实测 `batch_get_detail_param` 的 3.6.38 目录响应；期间没有发起云端写请求、没有在安装目录安装补丁，也没有做端到端聊天或真实客户端热刷新。3.6.20 的真实账号写/删验收见 §13.4。早前会话记录的负向对照（`privacy` 报 2 条 finding、`check-syntax` 判语法失败）本轮未重跑。
 
-### 13.4 真实账号目录验收（2026-11-21）
+### 13.4 真实账号目录验收（3.6.20，2026-11-21）
 
 | 步骤 | 结果 |
 | --- | --- |
@@ -515,6 +539,8 @@ pending = null
 | 释放删除 | 移除 connection 后 `syncModels` 删除模型并回读确认不存在（数字 id 删除一次成功；字符串 id 400，已修复为数字） |
 | 账户安全 | 前后快照比对：除测试模型外零增删改；测试模型已清理 |
 
+上述验收针对 3.6.20。3.6.38 的只读核对范围见 §13.1 / §13.2；3.6.38 尚未做真实账号写入与同步收敛验收、端到端聊天与真实客户端热刷新验证。
+
 ---
 
 ## 14. 开放问题
@@ -522,6 +548,7 @@ pending = null
 1. ~~国际版 `custom_model_id` 是否接受字符串~~ 已实测（2026-11-21）：`update_custom_model` 拒绝字符串 id（400），数字 id 返回 200；插件已默认发数字 id。
 2. 空 SK 是否需要原生封套——国际版缓存里 `sk` 全为空字符串，但聊天时是否校验未知。
 3. ~~`functions` 的默认集合~~ 已实测（2026-11-21）：CN 的 5 个 function（`chat_v3`/`solo_work_lite`/`solo_agent`/`solo_agent_lite`/`solo_coder`）返回 200，`['chat','builder']` 返回 400；`BATCH_DEFAULTS` 已按实测修正。
-4. `model_list` 的 GET body 能否省略——需要抓包。
+4. `model_list` 的 GET body 能否省略——3.6.38 上该端点已返回 400 / 业务码 4001，不再是可用路径；旧构建行为仍需抓包确认。
 5. 区域变化（SG↔US）时是否需要重建模型条目——`base_url` 不变，理论上不需要；未验证。
-6. 客户端补丁在真实 3.6.20 的加载时序与 CSP——只做了语法检查。
+6. 客户端补丁在真实 3.6.20 的加载时序与 CSP——只做了临时副本语法检查。3.6.38 不在热刷新允许表中（`out/main.js` 无 notifier 要求的字面窗口前缀，运行时未核对），需先补静态/运行时确认再决定是否单独纳入。
+7. 3.6.38 的 `add_custom_model` / `update_custom_model` 写请求与真实账号同步收敛——目前只做了只读协议核对，尚未端到端验证。

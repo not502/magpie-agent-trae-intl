@@ -37,8 +37,8 @@ Trae 的登录信息不是明文 JSON，而是客户端编码后的 blob。插�
 
 ## 3. 没有随包分发的内容
 
-- Trae 客户端二进制：`harness.dll`、`ai_agent.dll`、`out/main.js` 不进入本包。
-- 构建指纹只以 SHA-256 允许表的形式记录在 `src/constants.mjs`；AES 密钥材料在运行时从已安装客户端派生，不写入磁盘。
+- Trae 客户端二进制：`harness.dll`、`ai_agent.dll`、`out/main.js` 不进入本包。3.6.38 的 `modules/ai-agent` 只有 `harness.dll`（没有 `ai_agent.dll`），3.6.20 同时包含 `harness.dll` 与 `ai_agent.dll`；两者的 `out/main.js` 也都不分发。
+- 构建指纹只以 SHA-256 允许表的形式记录在 `src/constants.mjs`：3.6.38 记录 `harness.dll`、AAD 的 SHA-256 摘要（`aadSha256`）与 `out/main.js`（4,068,418 字节，SHA-256 `bb31ae30e38604178bde4d86e71322afae634e184678d450491f298551794846`）；3.6.20 记录 `harness.dll`、`ai_agent.dll` 与 `out/main.js`。允许表中不保存真实 AAD 明文，只保存其 SHA-256 摘要；AES 密钥材料在运行时从已安装客户端派生，不写入磁盘。
 - 没有 Trae 或 Magpie 的凭据、token、账号 ID、设备 ID 或密钥。
 - 没有 npm 运行时依赖。
 

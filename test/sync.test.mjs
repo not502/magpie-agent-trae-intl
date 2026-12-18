@@ -178,12 +178,75 @@ test('adopts an existing user configuration and updates it in place', async (t) 
 
   const update = f.api.lastCall('update_custom_model').body;
   assert.equal(update.action, 'update');
-  // International wire type (verified live 2026-11-21): numeric ids only.
+  // International wire type (verified live 2026-11-21 on 3.6.20): numeric ids only.
   assert.equal(update.id, 55);
   assert.equal(update.ak, AK);
   assert.equal(update.display_name, 'Model A · Magpie');
   assert.equal(update.config_detail.multimodal, true);
   assert.equal(update.base_url, ENDPOINT);
+});
+
+test('converges when the 3.6.38 catalog echoes matching hyper parameters', async (t) => {
+  const f = fixture(t, { models: [MODEL_A] });
+  await f.run();
+  assert.equal(f.api.count('add_custom_model'), 1);
+  const expected = modelRequest(MODEL_A, ENDPOINT, AK).config_detail;
+  // FakeTraeAPI echoes config_detail verbatim, like the 3.6.38 read-back.
+  assert.deepEqual(f.api.remote[0].detail, expected);
+  f.stats.reset();
+  f.api.resetCalls();
+
+  const second = await f.run();
+
+  assert.equal(second.state, 'synced');
+  assert.equal(f.api.count('add_custom_model'), 0);
+  assert.equal(f.api.count('update_custom_model'), 0);
+  assert.equal(readJson(f.paths.state).pending, null);
+});
+
+test('updates when echoed max_tokens, prompt_max_tokens or reasoning_param diverge', async (t) => {
+  const expected = modelRequest(MODEL_A, ENDPOINT, AK).config_detail;
+  const cases = [
+    ['max_tokens', (hyper) => {
+      hyper.max_tokens = 128;
+    }],
+    ['prompt_max_tokens', (hyper) => {
+      hyper.prompt_max_tokens = 4096;
+    }],
+    ['reasoning_param', (hyper) => {
+      hyper.reasoning_param = { parameter: REASONING_PARAMETER, values: ['default', 'high'] };
+    }],
+  ];
+  for (const [field, mutateEcho] of cases) {
+    const f = fixture(t, { models: [MODEL_A] });
+    const call = f.api.call.bind(f.api);
+    f.api.call = async (method, body) => {
+      const result = await call(method, body);
+      if (method === 'add_custom_model') {
+        // Simulate a catalog whose read-back echoes a divergent value.
+        mutateEcho(f.api.remote.at(-1).detail.model_hyper_params);
+      }
+      return result;
+    };
+
+    const first = await f.run();
+    assert.equal(first.state, 'synced', field);
+    assert.equal(f.api.count('add_custom_model'), 1, field);
+    // Read-back sees the divergent echo, so desiredMatches must trigger an update.
+    assert.equal(f.api.count('update_custom_model'), 1, `${field} mismatch must trigger an update`);
+    assert.deepEqual(f.api.lastCall('update_custom_model').body.config_detail, expected, field);
+    assert.equal(readJson(f.paths.state).entries['model-a'].credentialFormat, 2, field);
+    assert.equal(readJson(f.paths.state).pending, null, field);
+    f.api.resetCalls();
+
+    const second = await f.run();
+
+    assert.equal(second.state, 'synced', field);
+    assert.equal(second.warnings.length, 0, field);
+    assert.equal(f.api.count('add_custom_model'), 0, field);
+    assert.equal(f.api.count('update_custom_model'), 0, field);
+    assert.deepEqual(f.api.remote[0].detail, expected, field);
+  }
 });
 
 test('updates a managed model when the desired configuration changes', async (t) => {

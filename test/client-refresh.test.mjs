@@ -244,7 +244,24 @@ test('restore on an unallowlisted version reports absent without writing', (t) =
   assert.equal(fs.readFileSync(app.mainPath, 'utf8'), app.main);
 });
 
+test('refuses a credential-allowlisted 3.6.38 build for hot refresh before writing anything', (t) => {
+  const app = makeApp(t, { version: '3.6.38' });
+  assert.throws(
+    () => installClientRefresh({ appDir: app.appDir, home: app.home, expectedHash: app.expectedHash }),
+    (error) => error.code === 'trae_client_refresh_build_unsupported',
+  );
+  assert.equal(fs.readFileSync(app.mainPath, 'utf8'), app.main);
+  assert.equal(exists(app.backupDir), false);
+  assert.equal(exists(app.helperPath), false);
+
+  const restored = restoreClient({ appDir: app.appDir, home: app.home, expectedHash: app.expectedHash });
+  assert.equal(restored.state, 'absent');
+  assert.equal(restored.changed, false);
+  assert.equal(fs.readFileSync(app.mainPath, 'utf8'), app.main);
+});
+
 test('the exported allowlist matches the constants table', () => {
-  assert.deepEqual(Object.keys(MAIN_SHA256), [VERSION]);
-  assert.match(MAIN_SHA256[VERSION], /^[a-f0-9]{64}$/);
+  assert.deepEqual(Object.keys(MAIN_SHA256).sort(), ['3.6.20']);
+  assert.equal(Object.hasOwn(MAIN_SHA256, '3.6.38'), false);
+  for (const digest of Object.values(MAIN_SHA256)) assert.match(digest, /^[a-f0-9]{64}$/);
 });

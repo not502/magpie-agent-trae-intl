@@ -14,7 +14,11 @@ Use the models configured in Magpie from **Trae (International)**. The plugin re
 
 > **Verification boundary (read first)**
 >
-> This repository has been checked against **Windows 10/11 x64 + Trae International 3.6.20 + Magpie 0.1.4596** through static contract review, offline tests, and a **real-account catalog acceptance** (2026-11-21: create → read-back → idempotent re-sync → release/delete all passed, with zero change to the account's other models). End-to-end chat (selecting the model inside Trae and sending a message) and the optional client patch on a real installation remain unverified. Other Trae builds, macOS and Linux are unverified.
+> This repository has been checked against **Windows 10/11 x64 + Trae International 3.6.38 (read-only live checks) + 3.6.20 (compatibility) + Magpie 0.1.4596** through static contract review, offline tests, and read-only client checks:
+>
+> - **3.6.20**: a **real-account catalog acceptance** was completed on 2026-11-21 (create → read-back → idempotent re-sync → release/delete all passed, with zero change to the account's other models).
+> - **3.6.38**: session reading and `batch_get_detail_param` catalog reading passed read-only live checks; the catalog echoes `max_tokens`/`prompt_max_tokens` and no longer returns `sk`; `model_list` returns HTTP 400 with business code 4001 and is unusable. **Write requests, end-to-end chat and real-client hot refresh have not been end-to-end verified on 3.6.38; 3.6.38 is currently not in the hot-refresh allowlist.**
+> - End-to-end chat (selecting the model inside Trae and sending a message) and the optional client patch on a real installation remain unverified on both 3.6.20 and 3.6.38. Other Trae builds, macOS and Linux are unverified.
 >
 > Evidence and gaps: [`docs/design/architecture.md`](docs/design/architecture.md) §13 and §12 below.
 
@@ -43,15 +47,15 @@ This is an independent adapter for the international client, not a renamed CN pl
 
 | Dimension | This plugin (Trae International) | Trae CN plugin (reference implementation) |
 | --- | --- | --- |
-| Target client | Trae International 3.6.20 (checked) | Trae CN 3.4.18 / 3.4.20 (upstream record) |
+| Target client | Trae International 3.6.38 (read-only live checks) and 3.6.20 (real-account acceptance, compatibility retained) | Trae CN 3.4.18 / 3.4.20 (upstream record) |
 | Agent id / display name | `trae-intl` / `Trae (International)` | Its own CN agent id |
 | Configuration directory | `~/.config/magpie-trae-intl` | `~/.config/magpie-trae` |
 | Loopback bridge port | `3499` | `3498` |
 | Trae user data | `%APPDATA%/Trae`, `~/.trae` | `%APPDATA%/Trae CN`, `~/.trae-cn` |
 | Installation discovery | Uninstall registry + common directories, validating `providerCode=i18n` and `packageType=TRAE_I18N` | Fixed CN install directory and CN identifiers |
 | Model API host | International hosts selected by account region (SG / normal / US / USTTP) | CN host |
-| Catalog API | International `batch_get_detail_param` response shape; `model_list` only as a diagnostic fallback | CN batch shape with five functions |
-| Credential allowlist | Two Trae 3.6.20 DLLs and `out/main.js` hashes | Trae 3.4.18 / 3.4.20 hashes |
+| Catalog API | International `batch_get_detail_param` response shape; `model_list` only as a diagnostic/legacy-build fallback (on 3.6.38 it returns HTTP 400 with business code 4001 and is unusable) | CN batch shape with five functions |
+| Credential allowlist | Credential allowlist: Trae 3.6.38 `harness.dll` and Trae 3.6.20 `harness.dll` / `ai_agent.dll` hashes (3.6.38 `out/main.js` is recorded as measurement metadata only); hot-refresh allowlist: currently only the 3.6.20 `out/main.js` | Trae 3.4.18 / 3.4.20 hashes |
 | Client hot refresh | **Off by default**, explicit opt-in, reversible | On by default |
 | Cancellation-race patch | Not implemented | Optional 3.4.18-only script |
 
@@ -100,12 +104,14 @@ Three key points:
 | Item | Requirement |
 | --- | --- |
 | OS | Windows 10/11 x64 |
-| Trae | International **3.6.20**, signed in, model menu works |
+| Trae | International **3.6.38** (also compatible with **3.6.20**), signed in, model menu works |
 | Magpie | 0.1.4596 (baseline), at least one usable model or route group configured |
 | Plugin runtime | Magpie's bundled Bun host; no npm runtime dependencies |
 | Running the CLI / tests directly | Node.js **20 or newer** |
 
-The plugin reads the Trae installation to confirm the version and DLL hashes. A build outside the allowlist **fails closed**: no models are registered, no key material is derived, and no client file is modified.
+The plugin reads the Trae installation to confirm the version and DLL hashes (3.6.38 reads only `harness.dll`; 3.6.20 reads `harness.dll` and `ai_agent.dll`). A build outside the credential allowlist or the hot-refresh allowlist **fails closed**: no models are registered, no key material is derived, and no client file is modified. The credential allowlist (3.6.38 / 3.6.20) and the hot-refresh `main.js` allowlist (currently 3.6.20 only) are independent; on upgrade, if a cached envelope still decrypts to the loopback marker under the new profile, the same AK is reused instead of rotating it and triggering model updates.
+
+Credential layout: on 3.6.38, `modules/ai-agent` contains only `harness.dll` and no `ai_agent.dll`; the plugin derives the AES-256-GCM key from the 84-character (84 hex digits) key/salt prefix in `harness.dll`, extracts the AAD from the unique 10-digit decimal immediate in its code, and verifies the AAD's SHA-256 against the allowlist (the AAD plaintext is not recorded). 3.6.20 uses the legacy dual-DLL branch (`harness.dll` + `ai_agent.dll`).
 
 ### 4.2 Add the plugin
 
@@ -211,12 +217,14 @@ When a chat request passes through the bridge, `stream`, `tools`, image content 
 - A change (enable, disconnect, model change, port change) triggers a sync.
 - On failure, `sync-status.json` becomes `{ "state": "pending", "code": "<code>" }`; later ticks retry. A changed control file usually retries on the next 5-second tick; idle retries remain limited by the 60-second interval.
 - Writes always follow: **journal pending → call the cloud → read back and confirm → clear pending and commit**. If a response is lost, the next sync converges from the journal without duplicating creates or deleting the wrong entry.
+- The 3.6.38 catalog echoes `max_tokens` / `prompt_max_tokens`, so those two fields participate in read-back comparison and a mismatch triggers an update; 3.6.20 does not echo them and the comparison skips them.
+- The 3.6.38 catalog no longer returns `sk`; a missing value is treated as an empty string, and when restoring an adopted entry the unknown original SK is omitted from the update body instead of being overwritten with an empty string.
 
 ### 6.2 Hot refresh (optional, off by default)
 
 The Trae installation is not modified by default. **Hot refresh is not required for normal use**; without it, reload the Trae window after catalog changes. Only after an explicit opt-in does the plugin:
 
-1. Verify the SHA-256 of `<Trae install>/resources/app/out/main.js` against the allowlist; if it does not match, stop **before the first write**.
+1. Verify the SHA-256 of `<Trae install>/resources/app/out/main.js` against the **hot-refresh allowlist** (currently 3.6.20 only; 3.6.38 is in the credential allowlist but not in the hot-refresh allowlist); if it does not match, stop **before the first write**.
 2. Back up the original to `~/.config/magpie-trae-intl/client-backups/<version>/main.original.js`.
 3. Copy `src/refresh-notifier.cjs` to `out/magpie-model-refresh.cjs`.
 4. Append a dynamic `import()` loader to `out/main.js` (before `//# sourceMappingURL`).
@@ -234,7 +242,7 @@ set MAGPIE_TRAE_INTL_CLIENT_REFRESH=1
 
 Restart Trae once after enabling. Turning the option back to `false` is not enough to remove the hook: the appended loader remains. Run `restore-client` and restart Trae.
 
-**Why it is off by default:** the 3.6.20 `out/main.js` append was only syntax-checked with `node --check` on a temporary copy; it was never run in a real installation. A failure in this patch does not affect the bridge or catalog sync, and `restore-client` is always available.
+**Why it is off by default:** the 3.6.20 `out/main.js` append was only syntax-checked with `node --check` on a temporary copy; it was never run in a real installation. The 3.6.38 `out/main.js` (4,068,418 bytes, SHA-256 `bb31ae30e38604178bde4d86e71322afae634e184678d450491f298551794846`) is recorded as measurement metadata only and is **not in the hot-refresh allowlist**: it has no literal `vscode-file://vscode-app/` window prefix required by the notifier (only a slash-less origin string and a URI construction with authority `vscode-app`), and runtime window matching is unverified. Enabling hot refresh on 3.6.38 is therefore refused before the first write (`trae_client_refresh_build_unsupported`) and `doctor` reports `clientRefresh=unsupported`. A failure in this patch does not affect the bridge or catalog sync, and `restore-client` is always available.
 
 ---
 
@@ -315,7 +323,7 @@ Useful `status` health fields:
 - `received` / `lastInbound`: inbound count and last route summary (excluding `/health`).
 - `rejected` / `lastRejection`: rejected count and status/machine code.
 
-`doctor`'s `clientRefresh` is only `off`, `installed` or `unsupported`; `sync` shows only state, count and revision. It never prints an absolute installation path, only the source enum (`env` / `registry` / `fallback`).
+`doctor`'s `clientRefresh` is only `off`, `installed` or `unsupported` (the hot-refresh allowlist currently contains 3.6.20 only, so 3.6.38 reports `unsupported`); `sync` shows only state, count and revision. It never prints an absolute installation path, only the source enum (`env` / `registry` / `fallback`).
 
 ---
 
@@ -327,7 +335,7 @@ Useful `status` health fields:
 | Configuration directory | `~/.config/magpie-trae-intl` | Fixed; written by the Magpie host at the agent-descriptor path and not overridable by an environment variable |
 | Install directory override | Auto-discovery | `MAGPIE_TRAE_INTL_APP` may point at the install directory or `resources/app` |
 | Credential mode | `native` | `MAGPIE_TRAE_INTL_CREDENTIAL=plaintext` is for diagnostics only, not daily use (see [`docs/USAGE.md`](docs/USAGE.md) §5.2) |
-| Hot refresh | Off | `options.clientRefresh` or `MAGPIE_TRAE_INTL_CLIENT_REFRESH=1` |
+| Hot refresh | Off | `options.clientRefresh` or `MAGPIE_TRAE_INTL_CLIENT_REFRESH=1` (hot-refresh allowlist currently 3.6.20 only) |
 
 After changing the bridge port, models already registered in Trae still carry the old port in `base_url` until the next sync updates them. Reload the Trae window afterwards, and restart if needed. Do not run two copies of this plugin or two Magpie hosts competing for the same port.
 
@@ -344,15 +352,15 @@ Codes appear in `status`'s `sync.code`, `sync-status.json`, the `sync` command o
 | `trae_device_unavailable` | No unique device key in the local session | Sign in again; check whether Trae user data was cleared |
 | `trae_session_unreadable` | `storage.json` missing, unreadable or not valid JSON | Confirm Trae has completed its first sign-in |
 | `trae_codec_unsupported` | Unknown login-blob encoding | Usually a client-version change; do not hand-edit `storage.json` |
-| `trae_installation_unavailable` | Trae install, `Trae.exe`, `product.json` or DLL not found | Point `MAGPIE_TRAE_INTL_APP` at the international install |
+| `trae_installation_unavailable` | Trae install, `Trae.exe`, `product.json` or a required DLL not found (3.6.38: `harness.dll`; 3.6.20: `harness.dll` and `ai_agent.dll`) | Point `MAGPIE_TRAE_INTL_APP` at the international install |
 | `trae_product_not_international` | `product.json` is not the international build (`providerCode` not `i18n`) | Check whether the path points at Trae CN; use the international directory |
 | `trae_platform_unsupported` | Not Windows | This plugin supports Windows 10/11 x64 only |
-| `trae_credential_version_unsupported` | Trae version not in the DLL allowlist | Use the checked 3.6.20 build; other builds need fresh measurements |
-| `trae_credential_build_unsupported` | DLL SHA-256 mismatch | Reinstall the official 3.6.20 build; do not mix modified DLLs |
-| `trae_credential_profile_unknown` | DLL marker is not unique or its prefix is incomplete | Build mismatch; fails closed; never guess key material |
+| `trae_credential_version_unsupported` | Trae version not in the credential allowlist | Use the checked 3.6.38 or 3.6.20 build; other builds need fresh measurements |
+| `trae_credential_build_unsupported` | DLL whole-file SHA-256 mismatch, or the 3.6.38 AAD digest does not match the allowlist | Reinstall the official 3.6.38/3.6.20 build; do not mix modified DLLs |
+| `trae_credential_profile_unknown` | DLL marker/prefix is not unique or incomplete, or the 3.6.38 AAD immediate pattern is not unique or not 10 decimal digits | Build mismatch; fails closed; never guess key material |
 | `trae_credential_unavailable` | Cannot derive credentials in `native` mode | Check the install directory and DLL hashes; do not silently fall back to plaintext |
 | `trae_credential_cache_unreadable` | Local credential cache cannot be read | Back up and delete `local-credential.json`; the next sync rebuilds it |
-| `trae_client_refresh_build_unsupported` | `out/main.js` hash mismatch or version not allowlisted | Do not install hot refresh; bridge and sync still work; use `restore-client` |
+| `trae_client_refresh_build_unsupported` | `out/main.js` hash mismatch or version not in the hot-refresh allowlist (3.6.38 is currently not listed) | Do not install hot refresh; bridge and sync still work; use `restore-client` |
 | `trae_client_refresh_backup_invalid` | Backup file hash mismatch | Do not overwrite from an unknown backup; reinstall Trae or contact the maintainer |
 | `sync_busy` | Another sync process holds the lock | Wait; do not run two Magpie hosts in parallel |
 | `sync_status_unavailable` | `/health` cannot read or parse `sync-status.json` | Check write access to the config directory; run a sync |
@@ -376,7 +384,7 @@ Codes appear in `status`'s `sync.code`, `sync-status.json`, the `sync` command o
 | --- | --- | --- |
 | Trae session | `%APPDATA%/Trae/User/globalStorage/storage.json` | Decode the local session to obtain token, userId, deviceId, region and expiry; **used only to call Trae's own model-management API** |
 | Client version and host table | `<Trae install>/resources/app/product.json` | Validate the international build, choose the model API region, build headers |
-| DLL hashes and embedded material | `<Trae install>/resources/app/modules/ai-agent/{harness,ai_agent}.dll` | Derive the AES-256-GCM envelope key; whole-file hashes must match the allowlist |
+| DLL hashes and embedded material | `<Trae install>/resources/app/modules/ai-agent/harness.dll` (3.6.38 and 3.6.20) and `ai_agent.dll` (3.6.20 only) | Derive the AES-256-GCM envelope key; whole-file hashes must match the allowlist. 3.6.38 derives the key from the 84-character (84 hex digits) key/salt prefix in `harness.dll`, extracts the AAD from the unique 10-digit decimal immediate in its code, and checks the AAD's SHA-256 against the allowlist; 3.6.20 uses the legacy dual-DLL branch |
 | Control file | `~/.config/magpie-trae-intl/connection.json` | Written by Magpie; the bridge reads `gatewayKey` and the model allowlist, the synchronizer reads the model list |
 
 The plugin **does not sign in, refresh tokens, switch accounts or write `storage.json`**, and does not read Trae's SQLite model cache.
@@ -438,32 +446,34 @@ The configuration directory is created with `0700`, files are written with `0600
 
 | Item | Result |
 | --- | --- |
-| Target environment | Windows 10/11 x64, Trae International 3.6.20, Magpie 0.1.4596 |
+| Target environment | Windows 10/11 x64, Trae International 3.6.38 (read-only live checks) and 3.6.20 (real-account acceptance, compatibility retained), Magpie 0.1.4596 |
 | Static contract | Module signatures, fixed constants, error codes and state-file schemas match `docs/design/interfaces.md` |
-| Offline tests | `npm test`: 113 tests passed (run for this review) |
+| Offline tests | `npm test`: 125 tests passed (run for this review) |
 | Syntax check | `npm run check`: 32 files passed `node --check` |
 | Privacy scan | `npm run privacy`: 44 files, 15 rules passed (7 test fixtures allowed by policy) |
 | Pack whitelist | `npm run pack:check`: `npm pack --dry-run` lists 23 files (runtime + notices); no docs/tests/scripts/state files |
-| Real-account acceptance | 2026-11-21: `batch_get_detail_param` 200; `add_custom_model` created and read back identically (AK echoed verbatim, `client_connect:true` set by the server); a second sync wrote nothing; disconnect deleted the model and the read-back confirmed it; the test model was cleaned up and every other account model was untouched |
-| Client hashes | 3.6.20 `harness.dll`, `ai_agent.dll` and `out/main.js` hashes were measured read-only on the reference machine; see `src/constants.mjs` |
-| Hot-refresh syntax | Appending a dynamic `import()` to `out/main.js` passed `node --check` on a temporary copy (research phase) |
+| Real-account acceptance (3.6.20) | 2026-11-21: `batch_get_detail_param` 200; `add_custom_model` created and read back identically (AK echoed verbatim, `client_connect:true` set by the server); a second sync wrote nothing; disconnect deleted the model and the read-back confirmed it; the test model was cleaned up and every other account model was untouched |
+| 3.6.38 read-only live checks | Session reading and `batch_get_detail_param` catalog reading passed; `model_list` returns HTTP 400 with business code 4001 and is unusable; the catalog echoes `max_tokens`/`prompt_max_tokens` and no longer returns `sk`; no write requests were executed |
+| Client hashes | 3.6.38 `harness.dll` and `out/main.js` (4,068,418 bytes, SHA-256 `bb31ae30e38604178bde4d86e71322afae634e184678d450491f298551794846`, measurement metadata only and not in the hot-refresh allowlist), plus 3.6.20 `harness.dll`, `ai_agent.dll` and `out/main.js`, were measured read-only on the reference machine; see `src/constants.mjs` |
+| Hot-refresh syntax | Appending a dynamic `import()` to the 3.6.20/3.6.38 `out/main.js` passed `node --check` on a temporary copy; the hot-refresh allowlist currently contains 3.6.20 only; 3.6.38 is not listed (its `out/main.js` has no literal `vscode-file://vscode-app/` window prefix and runtime behaviour is unverified), so installation is refused |
 
-> `docs/design/architecture.md` §13.3 records the 9 checks from the skeleton phase; the table above is a fresh run against the current implementation. They do not conflict; the latter supersedes the former.
+> `docs/design/architecture.md` §13.3 records the same offline checks from this documentation/fix session and separates this documentation session from the earlier 3.6.38 adaptation/read-only session; they do not conflict.
 
 ### 12.2 Not verified
 
-- End-to-end **chat** is not accepted yet: catalog CRUD is verified against the real account, but "select the model in Trae and send one message" needs the Magpie gateway and a running Trae client and has not been executed.
-- **No** optional client patch was run against a real Trae installation; only a temporary-copy syntax check was done.
+- End-to-end **chat** is not accepted yet: catalog CRUD is verified against the real account on 3.6.20 and only read-only catalog reads were done on 3.6.38; "select the model in Trae and send one message" needs the Magpie gateway and a running Trae client and has not been executed.
+- **Write requests on 3.6.38** (`add_custom_model` / `update_custom_model`, including create, update, delete and restore) have not been tested yet.
+- **No** optional client patch was run against a real Trae installation (3.6.20 and 3.6.38 only received a temporary-copy syntax check); the hot-refresh allowlist currently contains 3.6.20 only, and 3.6.38 is not listed and is refused outright (its `out/main.js` window prefix is unverified at runtime).
 - **No** validation of other Trae builds, Trae CN, macOS or Linux.
-- **No** validation of open questions such as non-empty `sk` or `model_list` GET bodies; they are listed in `docs/design/architecture.md` §14.
+- **No** validation of open questions such as non-empty `sk`; `model_list` returns HTTP 400 with business code 4001 on 3.6.38 and is unusable.
 - Tests use synthetic DLLs, login blobs, control files and fake keys; they never read real credentials.
 
 ### 12.3 Fail-closed behaviour
 
 - Non-Windows: `trae_platform_unsupported`; no models are registered and no key material is derived (macOS/Linux are not supported).
-- Version/hash not allowlisted: no model registration, no key derivation, no client edits.
-- No unique marker: `trae_credential_profile_unknown`, never guesses.
-- Client entry hash mismatch: no hot-refresh write.
+- Version/hash not in the credential allowlist, or version/hash not in the hot-refresh allowlist: no model registration, no key derivation, no client edits.
+- No unique marker (or on 3.6.38: the AAD immediate pattern is not unique, is not 10 decimal digits, or the AAD digest does not match): fails closed; never guesses algorithms or key material.
+- Client entry not in the hot-refresh allowlist or hash mismatch: no hot-refresh write.
 - Runtime errors expose whitelisted machine codes only; upstream response bodies and file contents never enter error messages.
 
 ---

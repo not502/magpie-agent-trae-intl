@@ -90,6 +90,7 @@ import { readJson, syncPaths, withLock, writeJsonAtomic } from './state.mjs';
  * @property {(ms: number) => Promise<void>} [sleep] Read-back delay (tests).
  * @property {() => string} [now]            ISO clock (tests).
  * @property {'batch'|'model_list'|'auto'} [catalog] Catalog strategy passed to the API.
+ *   Defaults to `batch`, the only strategy verified usable on 3.6.38.
  */
 
 /** @param {string} code @returns {Error} */
@@ -220,12 +221,14 @@ function sameJson(left, right) {
 }
 
 /**
- * Compare only the hyper parameters the catalog echoes back. The international
- * catalog (verified live, 2026-11-21) returns `thinking_enable`,
- * `reasoning_param`, `multimodal` and `max_turn` for a custom model but never
- * `max_tokens`/`prompt_max_tokens`, so unechoed request fields cannot be
- * verified, and a field the server keeps without echoing cannot be corrected
- * from here — fighting it would loop forever.
+ * Compare the hyper parameters the catalog echoes back. The 3.6.20 catalog
+ * (verified live, 2026-11-21) echoed `thinking_enable`, `reasoning_param`,
+ * `multimodal` and `max_turn` but never `max_tokens`/`prompt_max_tokens`.
+ * The 3.6.38 catalog echoes `max_tokens` and `prompt_max_tokens` as well, so
+ * those request fields are compared whenever present and a mismatch triggers an
+ * update. Request fields the catalog omits are still skipped because an unechoed
+ * field cannot be verified, and a field the server keeps without echoing cannot
+ * be corrected from here — fighting it would loop forever.
  */
 function hyperParamsMatch(entryParams, requestParams) {
   for (const [key, value] of Object.entries(entryParams ?? {})) {
@@ -261,16 +264,17 @@ function desiredMatches(entry, request, status = true) {
 /**
  * Update body; `ak` is included only when the server value differs.
  * `omitUnknownSecret` is used when restoring an adopted entry: the catalog does
- * not return the SK, so an unknown original SK must be omitted from the body
- * (mirroring the native editor's ak omission) instead of being overwritten
- * with an empty string. Managed updates always send `sk` so the empty-SK
- * envelope reaches the server and the journal's credentialFormat stays true.
+ * not return the SK (neither on 3.6.20 nor on 3.6.38), so an unknown original SK
+ * must be omitted from the body (mirroring the native editor's ak omission)
+ * instead of being overwritten with an empty string. Managed updates always
+ * send `sk` so the empty-SK envelope reaches the server and the journal's
+ * credentialFormat stays true.
  */
 function updateBody(entry, request, status = true, options = {}) {
   const body = {
     action: 'update',
-    // The international update endpoint rejects string ids (verified live,
-    // 2026-11-21); CN accepted both, so always send the numeric form.
+    // The international update endpoint rejects string ids (verified live on
+    // 3.6.20, 2026-11-21); CN accepted both, so always send the numeric form.
     id: numericId(entry.id),
     ...(entry.ak !== request.ak ? { ak: request.ak } : {}),
     provider: request.provider,
