@@ -1,6 +1,6 @@
 {
   "name": "magpie-agent-trae-intl",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Use Magpie models in Trae (International) on Windows, with native catalog synchronization and reversible configuration",
   "type": "module",
   "main": "./index.mjs",

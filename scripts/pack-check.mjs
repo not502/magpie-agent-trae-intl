@@ -41,7 +41,7 @@ const FORBIDDEN_NAME = /(?:\.(?:bak|backup|orig|original|tmp|temp|log|tgz|pem|ke
 
 const problems = [];
 
-if (pkg.name !== 'magpie-agent-trae-intl' || pkg.version !== '0.1.0') {
+if (pkg.name !== 'magpie-agent-trae-intl' || pkg.version !== '0.1.1') {
   problems.push(`unexpected package identity ${pkg.name}@${pkg.version}`);
 }
 if (pkg.private === true) problems.push('package.json must stay publishable (private !== true)');

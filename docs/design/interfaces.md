@@ -19,7 +19,7 @@
 
 | 导出 | 类型 | 值 / 含义 |
 | --- | --- | --- |
-| `PRODUCT` | `{name, version}` | `magpie-agent-trae-intl` / `0.1.0`；测试断言等于 `package.json` |
+| `PRODUCT` | `{name, version}` | `magpie-agent-trae-intl` / `0.1.1`；测试断言等于 `package.json` |
 | `AGENT_ID` / `AGENT_NAME` | string | `trae-intl` / `Trae (International)` |
 | `CONFIG_DIR_NAME` | string | `magpie-trae-intl` |
 | `DEFAULT_PORT` | number | `3499` |
@@ -195,7 +195,7 @@ export function buildHeaders(session, product): Record<string, string>
 | `x-user-region` | `session.region` |
 | `x-trae-client-type` | `ide` |
 | `content-type` | `application/json` |
-| `user-agent` | `magpie-agent-trae-intl/0.1.0` |
+| `user-agent` | `magpie-agent-trae-intl/0.1.1` |
 
 **不发送**：`x-uid`、`x-cloudide-token`、`cookie`、任何转发头、`x-forwarded-for`、`x-machine-id`。
 理由：最小化凭据面；`x-uid`/`x-machine-id` 在真实模型 API 上是否必需未验证（见 `architecture.md` §13.2）。若联调出现 401/403，先加 `x-uid` 并记录证据，再考虑设备头。
@@ -609,7 +609,7 @@ export function startHost(options = {}): {ready, stop}
 ```json
 {
   "name": "magpie-trae-intl",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "connected": true,
   "sync": {
     "state": "synced|disconnected|pending|unknown",
@@ -650,7 +650,7 @@ export function startHost(options = {}): {ready, stop}
 - body ≤ `maxBodyBytes`；JSON 对象；`model` 非空 string；`messages` 数组。
 - `model` 必须在 `connection.models[].id` 中，否则 404。
 - 转发体：解析后重新 `JSON.stringify`，字段不改；`stream`、`tools`、图片、`reasoning_effort` 原样保留。
-- 上游头：`Bearer ${gatewayKey}`、`content-type`、`content-length`、`user-agent: magpie-agent-trae-intl/0.1.0`、`accept`（按请求 `stream`）、可选 `x-magpie-conversation`（`[A-Za-z0-9_.:-]{1,200}`）。
+- 上游头：`Bearer ${gatewayKey}`、`content-type`、`content-length`、`user-agent: magpie-agent-trae-intl/0.1.1`、`accept`（按请求 `stream`）、可选 `x-magpie-conversation`（`[A-Za-z0-9_.:-]{1,200}`）。
 - 不转发任何入站头。
 - 上游协议按 `baseURL` 选择 `http`/`https`；`setTimeout(upstreamTimeoutMs, destroy)`。
 - 响应头只复制 `content-type`、`content-encoding`、`retry-after`，另加 `cache-control: no-store`、`x-accel-buffering: no`。

@@ -20,7 +20,7 @@ const { agent, connect } = await import('../trae.agent.js');
 
 test('package identity and entry points are fixed', () => {
   assert.equal(pkg.name, 'magpie-agent-trae-intl');
-  assert.equal(pkg.version, '0.1.0');
+  assert.equal(pkg.version, '0.1.1');
   assert.equal(pkg.type, 'module');
   assert.equal(pkg.main, './index.mjs');
   assert.equal(pkg.license, 'MIT');

@@ -1,6 +1,6 @@
 # magpie-agent-trae-intl — 架构设计
 
-> 状态：0.1.0 实现对应的设计基线。实现者只允许在**不改变本文与 `interfaces.md` 契约**的前提下填充模块体。
+> 状态：0.1.1 实现对应的设计基线。实现者只允许在**不改变本文与 `interfaces.md` 契约**的前提下填充模块体。
 >
 > 目标环境：Windows 10/11 x64、Trae 国际版 **3.6.20（dual-dll 凭据布局）/ 3.6.38（harness-only 凭据布局）**、Magpie **0.1.4596**、Node ≥ 20（Bun 宿主）。
 >
@@ -38,7 +38,7 @@
 
 | # | 决策 | 值 | 理由 |
 | --- | --- | --- | --- |
-| D1 | 包身份 | `magpie-agent-trae-intl@0.1.0`，ESM，`main: ./index.mjs`，MIT，`engines.node >= 20` | 与 Magpie Agent 插件宿主契约一致；零 npm 依赖 |
+| D1 | 包身份 | `magpie-agent-trae-intl@0.1.1`，ESM，`main: ./index.mjs`，MIT，`engines.node >= 20` | 与 Magpie Agent 插件宿主契约一致；零 npm 依赖 |
 | D2 | Agent 身份 | id `trae-intl`，显示名 `Trae (International)` | 小写语义 id，避开内置 id 冲突 |
 | D3 | 配置目录 / 端口 | `~/.config/magpie-trae-intl`、`127.0.0.1:3499` | 与 CN 版并存不抢端口/目录；`magpie.options.port` 只是编辑框初值 |
 | D4 | 回环标记 | `magpie-trae-intl-local-bridge-v1` | 公开常量，不是上游密钥；桥的准入边界不依赖它保密 |
@@ -161,7 +161,7 @@ bridge.mjs
   9 body 非法 / 模型不在白名单 / 超限 → 400 / 404 / 413
   ▼
 重建请求：同一 body 重新序列化，不转发任何入站头；
-  鉴权头 → `Bearer <gatewayKey>`；UA → magpie-agent-trae-intl/0.1.0
+  鉴权头 → `Bearer <gatewayKey>`；UA → magpie-agent-trae-intl/0.1.1
   ▼
 Magpie 本机网关 → 上游模型
   ▼
@@ -370,7 +370,7 @@ pending = null
 
 ## 9. 与 CN 版的差异
 
-| 维度 | CN v0.3.4 | INTL 0.1.0 | 依据 |
+| 维度 | CN v0.3.4 | INTL 0.1.1 | 依据 |
 | --- | --- | --- | --- |
 | 安装发现 | 固定 `%LOCALAPPDATA%/Programs/Trae CN/...` | 注册表 + 三个回退目录 + 校验 `providerCode=i18n`、`packageType=TRAE_I18N` | CN 源码常量；国际版在本机实测注册表与目录 |
 | 用户数据目录 | `%APPDATA%/Trae CN`、`~/.trae-cn` | `%APPDATA%/Trae`、`~/.trae` | `product.json` 的 `dataFolderName=.trae` |

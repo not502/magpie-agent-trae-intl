@@ -14,7 +14,7 @@
 /** Package identity. `test/skeleton.test.mjs` asserts this equals package.json. */
 export const PRODUCT = Object.freeze({
   name: 'magpie-agent-trae-intl',
-  version: '0.1.0',
+  version: '0.1.1',
 });
 
 /** Magpie host contract: lowercase id, safe characters only. */

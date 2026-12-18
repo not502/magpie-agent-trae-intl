@@ -10,7 +10,7 @@ Use the models configured in Magpie from **Trae (International)**. The plugin re
 - Entry in Trae's model menu: `<model display name> · Magpie`
 - Loopback bridge: `http://127.0.0.1:3499`
 - Plugin configuration directory: `~/.config/magpie-trae-intl`
-- Package version: `0.1.0`, MIT
+- Package version: `0.1.1`, MIT
 
 > **Verification boundary (read first)**
 >
