@@ -13,6 +13,7 @@ import { pipeline } from 'node:stream';
 import {
   BRIDGE_HOST,
   BRIDGE_NAME,
+  CREDENTIAL_TRUST,
   DEFAULT_PORT,
   LIMITS,
   LOCAL_TOKEN,
@@ -33,6 +34,7 @@ const PRINTABLE_KEY = /^[\x21-\x7e]+$/;
 const MACHINE_CODE = /^[a-z][a-z0-9_]*$/;
 const SHA256 = /^[a-f0-9]{64}$/;
 const ROUTES = new Set(['/v1/models', '/v1/chat/completions']);
+const CREDENTIAL_TRUST_VALUES = new Set(Object.values(CREDENTIAL_TRUST));
 const USER_AGENT = `${PRODUCT.name}/${PRODUCT.version}`;
 
 /**
@@ -130,6 +132,7 @@ function readSyncStatus(file) {
   if (typeof value.code === 'string' && MACHINE_CODE.test(value.code)) out.code = value.code;
   if (typeof value.revision === 'string' && SHA256.test(value.revision)) out.revision = value.revision;
   if (typeof value.updatedAt === 'string') out.updatedAt = value.updatedAt;
+  if (typeof value.trust === 'string' && CREDENTIAL_TRUST_VALUES.has(value.trust)) out.trust = value.trust;
   out.warnings = Array.isArray(value.warnings)
     ? value.warnings
         .slice(0, 50)
@@ -226,6 +229,12 @@ function makeDefaultDecoder() {
     if (!attempted) {
       attempted = true;
       try {
+        // No-argument call on purpose: the profile layer reads
+        // ENV.strictBuildGuard itself, so the strict guard applies to the
+        // bridge too. Any allowlisted/evergreen/cached profile must still pass
+        // GCM authentication in decodeCredential below; failures keep the gate
+        // closed (native envelopes get 401, only the public plaintext marker is
+        // accepted without decoding).
         profile = readNativeCredentialProfile();
       } catch {
         profile = null;

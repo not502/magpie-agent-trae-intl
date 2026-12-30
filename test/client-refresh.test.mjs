@@ -244,8 +244,37 @@ test('restore on an unallowlisted version reports absent without writing', (t) =
   assert.equal(fs.readFileSync(app.mainPath, 'utf8'), app.main);
 });
 
-test('refuses a credential-allowlisted 3.6.38 build for hot refresh before writing anything', (t) => {
-  const app = makeApp(t, { version: '3.6.38' });
+test('refuses credential-allowlisted 3.6.38 and 3.6.46 builds for hot refresh before writing anything', (t) => {
+  for (const version of ['3.6.38', '3.6.46']) {
+    const app = makeApp(t, { version });
+    assert.throws(
+      () => installClientRefresh({ appDir: app.appDir, home: app.home, expectedHash: app.expectedHash }),
+      (error) => error.code === 'trae_client_refresh_build_unsupported',
+      version,
+    );
+    assert.equal(fs.readFileSync(app.mainPath, 'utf8'), app.main, version);
+    assert.equal(exists(app.backupDir), false, version);
+    assert.equal(exists(app.helperPath), false, version);
+
+    const restored = restoreClient({ appDir: app.appDir, home: app.home, expectedHash: app.expectedHash });
+    assert.equal(restored.state, 'absent', version);
+    assert.equal(restored.changed, false, version);
+    assert.equal(fs.readFileSync(app.mainPath, 'utf8'), app.main, version);
+  }
+});
+
+test('evergreen builds and strict mode never permit hot refresh', (t) => {
+  const app = makeApp(t, { version: '3.6.99' });
+  assert.throws(
+    () => installClientRefresh({ appDir: app.appDir, home: app.home, expectedHash: app.expectedHash }),
+    (error) => error.code === 'trae_client_refresh_build_unsupported',
+  );
+  const previous = process.env.MAGPIE_TRAE_INTL_STRICT_BUILD_GUARD;
+  t.after(() => {
+    if (previous === undefined) delete process.env.MAGPIE_TRAE_INTL_STRICT_BUILD_GUARD;
+    else process.env.MAGPIE_TRAE_INTL_STRICT_BUILD_GUARD = previous;
+  });
+  process.env.MAGPIE_TRAE_INTL_STRICT_BUILD_GUARD = '1';
   assert.throws(
     () => installClientRefresh({ appDir: app.appDir, home: app.home, expectedHash: app.expectedHash }),
     (error) => error.code === 'trae_client_refresh_build_unsupported',
@@ -253,15 +282,15 @@ test('refuses a credential-allowlisted 3.6.38 build for hot refresh before writi
   assert.equal(fs.readFileSync(app.mainPath, 'utf8'), app.main);
   assert.equal(exists(app.backupDir), false);
   assert.equal(exists(app.helperPath), false);
-
-  const restored = restoreClient({ appDir: app.appDir, home: app.home, expectedHash: app.expectedHash });
-  assert.equal(restored.state, 'absent');
-  assert.equal(restored.changed, false);
-  assert.equal(fs.readFileSync(app.mainPath, 'utf8'), app.main);
+  assert.deepEqual(Object.keys(MAIN_SHA256).sort(), ['3.6.20']);
+  assert.equal(Object.hasOwn(MAIN_SHA256, '3.6.38'), false);
+  assert.equal(Object.hasOwn(MAIN_SHA256, '3.6.46'), false);
+  assert.equal(Object.hasOwn(MAIN_SHA256, '3.6.99'), false);
 });
 
 test('the exported allowlist matches the constants table', () => {
   assert.deepEqual(Object.keys(MAIN_SHA256).sort(), ['3.6.20']);
   assert.equal(Object.hasOwn(MAIN_SHA256, '3.6.38'), false);
+  assert.equal(Object.hasOwn(MAIN_SHA256, '3.6.46'), false);
   for (const digest of Object.values(MAIN_SHA256)) assert.match(digest, /^[a-f0-9]{64}$/);
 });

@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   BRIDGE_NAME,
+  CREDENTIAL_TRUST,
   DEFAULT_PORT,
   DEFAULT_REGION,
   ENV,
@@ -30,6 +31,7 @@ import { readJson } from './src/state.mjs';
 const COMMANDS = ['status', 'models', 'sync', 'doctor', 'setup', 'serve', 'restore-client'];
 const MACHINE_CODE = /^[a-z][a-z0-9_]*$/;
 const SHA256 = /^[a-f0-9]{64}$/;
+const CREDENTIAL_TRUST_VALUES = new Set(Object.values(CREDENTIAL_TRUST));
 
 function usage(stream = process.stdout) {
   stream.write([
@@ -123,6 +125,7 @@ function sanitizeSyncResult(result) {
     revision: typeof result?.revision === 'string' && SHA256.test(result.revision) ? result.revision : '',
     updatedAt: typeof result?.updatedAt === 'string' ? result.updatedAt : '',
     ...(typeof result?.origin === 'string' && /^[A-Za-z0-9.-]{1,253}$/.test(result.origin) ? { origin: result.origin } : {}),
+    ...(typeof result?.trust === 'string' && CREDENTIAL_TRUST_VALUES.has(result.trust) ? { trust: result.trust } : {}),
   };
 }
 
@@ -131,6 +134,9 @@ async function commandSync(port) {
     printJson(sanitizeSyncResult(await syncModels({ port })));
     return 0;
   } catch (error) {
+    // Foreground CLI failures only print the whitelisted machine code and exit
+    // non-zero; they do NOT rewrite sync-status.json. Only the background
+    // startModelSync poller records `{state:'pending', code}` on failure.
     printJson({ error: codeOf(error, 'trae_sync_failed') });
     return 1;
   }
@@ -184,7 +190,19 @@ function doctorReport() {
     : sessionCode === 'trae_sign_in_expired';
 
   const mode = tryCall(() => credentialMode(), null);
-  const profile = tryCall(() => readNativeCredentialProfile(), null);
+  const strictBuildGuard = process.env[ENV.strictBuildGuard] === '1';
+  let profile = null;
+  let profileCode = null;
+  try {
+    profile = readNativeCredentialProfile({
+      appDir: app?.appDir,
+      cacheFile: paths?.verifiedBuilds,
+      strictBuildGuard,
+    });
+  } catch (error) {
+    profile = null;
+    profileCode = codeOf(error, 'trae_credential_unavailable');
+  }
 
   let host = null;
   const origin = tryCall(() => resolveOrigin({ session, product }), null);
@@ -212,7 +230,7 @@ function doctorReport() {
       providerCode: product?.providerCode ?? null,
     },
     paths: {
-      // Fixed by the agent descriptor; not overridable (README §9).
+      // Fixed by the agent descriptor; not overridable (README §8).
       config: '~/.config/magpie-trae-intl',
       configSource: 'default',
       appSource: app?.source ?? null,
@@ -228,6 +246,10 @@ function doctorReport() {
       mode: mode === 'plaintext' ? 'plaintext' : mode === 'native' ? 'native' : null,
       profileAvailable: Boolean(profile),
       buildAllowed: Boolean(product) && Object.hasOwn(VERIFIED_BUILDS, product.appVersion),
+      profileTrust: profile ? profile.trust : null,
+      layout: profile ? profile.layout : null,
+      strictBuildGuard,
+      profileCode: profile ? null : profileCode,
     },
     catalog: 'batch',
     clientRefresh: clientRefreshState(product, paths),

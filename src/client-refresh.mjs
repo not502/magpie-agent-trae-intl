@@ -22,7 +22,10 @@ import { readProduct, resolveAppDir, resolvePaths } from './paths.mjs';
 /**
  * Hot-refresh allowlist: Trae `appVersion` -> SHA-256 of the untouched
  * `out/main.js` (kept separate from the credential `VERIFIED_BUILDS` table).
- * A build absent from this table is refused before any write.
+ * The credential evergreen structural channel and the strict build guard never
+ * add entries here: hot refresh stays gated by exact version + whole-file hash,
+ * so 3.6.38 / 3.6.46 and every unlisted evergreen build are refused before any
+ * write. A build absent from this table is refused before any write.
  * @type {Readonly<Record<string, string>>}
  */
 export const MAIN_SHA256 = MAIN_SHA256_TABLE;

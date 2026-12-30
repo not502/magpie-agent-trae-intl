@@ -19,7 +19,7 @@
 
 | 导出 | 类型 | 值 / 含义 |
 | --- | --- | --- |
-| `PRODUCT` | `{name, version}` | `magpie-agent-trae-intl` / `0.1.1`；测试断言等于 `package.json` |
+| `PRODUCT` | `{name, version}` | `magpie-agent-trae-intl` / `0.2.0`；测试断言等于 `package.json` |
 | `AGENT_ID` / `AGENT_NAME` | string | `trae-intl` / `Trae (International)` |
 | `CONFIG_DIR_NAME` | string | `magpie-trae-intl` |
 | `DEFAULT_PORT` | number | `3499` |
@@ -44,17 +44,20 @@
 | `BASE_URL_SUFFIX` | object | 按 provider 的路径后缀 |
 | `REASONING_PARAMETER` | string | `reasoning_effort` |
 | `MODEL_DEFAULTS` | object | `maxTurn:500`、`thinkingEnable:1`、`multimodal:true`、`displayNameMaxLength:64`、`displayNameSuffix:' · Magpie'` |
-| `HOT_REFRESH` | object | 两个通道名 + `windowUrlPrefix`（3.6.20 实测；3.6.38 `out/main.js` 仅静态确认单一 `sourceMappingURL` 锚点，未纳入热刷新允许表） |
-| `CLIENT_LAYOUT` | object | 安装内相对路径（exe、product.json、main.js、`modules/ai-agent/{harness,ai_agent}.dll` 等）；3.6.38 只有 `harness.dll` |
+| `HOT_REFRESH` | object | 两个通道名 + `windowUrlPrefix`（3.6.20 实测；3.6.46 / 3.6.38 `out/main.js` 仅静态确认单一 `sourceMappingURL` 锚点，未纳入热刷新允许表） |
+| `CLIENT_LAYOUT` | object | 安装内相对路径（exe、product.json、main.js、`modules/ai-agent/{harness,ai_agent}.dll` 等）；3.6.46 / 3.6.38 只有 `harness.dll` |
 | `CREDENTIAL_LAYOUT` | object | 凭据布局枚举：`{dualDll:'dual-dll', harnessOnly:'harness-only'}` |
+| `CREDENTIAL_TRUST` | object | 凭据信任枚举：`{verified:'verified', cached:'cached', evergreen:'evergreen', cryptographicallyVerified:'cryptographically_verified', emptyCatalogProvisional:'empty_catalog_provisional'}` |
+| `CREDENTIAL_EVERGREEN_PATTERN` | string | `^3\\.6\\.\\d+$`（evergreen 结构通道只接受未列白的 3.6.x 正式版本） |
+| `BUILD_CACHE_VERSION` | number | `1`（`verified-builds.json` schema 版本） |
 | `AAD_INSTRUCTION_PATTERN` | object | harness-only AAD 指令模式：`leadHex:'48b8'`、`leadingDigitBytes:8`、`separatorHex:'4889442420'`、`tailHex:'66c7442428'`、`trailingDigitBytes:2`、`totalDigitBytes:10`、`totalBytes:22` |
-| `VERIFIED_BUILDS` | object | 凭据允许表：版本 → 允许表项（均含 `layout`、`harness`、`mainJs`、`mainJsSize`）：`3.6.20` 为 `dual-dll`，含 `aiAgent`；`3.6.38` 为 `harness-only`，含 `aadSha256`（AAD 的 SHA-256 摘要，当前值 `20d4fe33…d2c10bf6`），无 `aiAgent`。其中 `mainJs`/`mainJsSize` 只是本机只读测量元数据，不授予热刷新权限 |
-| `MAIN_SHA256_TABLE` | object | 热刷新 `main.js` 允许表：版本 → `main.js` 哈希，当前**仅含 `3.6.20`**（`client-refresh` 的 `MAIN_SHA256` 来源）；与 `VERIFIED_BUILDS` 独立，不从后者自动派生。`3.6.38` 通过凭据允许表但不在本表内 |
+| `VERIFIED_BUILDS` | object | 凭据允许表（精确哈希白名单通道）：版本 → 允许表项（均含 `layout`、`harness`、`mainJs`、`mainJsSize`）：`3.6.20` 为 `dual-dll`，含 `aiAgent`；`3.6.38` 与 `3.6.46` 为 `harness-only`，含 `aadSha256`（AAD 的 SHA-256 摘要，当前值 `20d4fe33…d2c10bf6`），无 `aiAgent`。命中本表的版本必须通过整文件 SHA-256/AAD 校验；失败只抛 `trae_credential_build_unsupported`，绝不回退 evergreen 或磁盘缓存。未列白 3.6.x 在严格模式关闭时走 evergreen 结构通道（见 §4.1/§4.5）。`mainJs`/`mainJsSize` 只是本机只读测量元数据，不授予热刷新权限 |
+| `MAIN_SHA256_TABLE` | object | 热刷新 `main.js` 允许表：版本 → `main.js` 哈希，当前**仅含 `3.6.20`**（`client-refresh` 的 `MAIN_SHA256` 来源）；与 `VERIFIED_BUILDS` 独立，不从后者自动派生；evergreen 结构通道与严格模式也不改变本表。`3.6.38` 与 `3.6.46` 通过凭据允许表但不在本表内 |
 | `DLL_MARKERS` | object | 两个字节标记 + 前缀长度 84 / 94；`harness` 用于两种布局，`aiAgent` 仅用于 3.6.20 `dual-dll` |
 | `CRYPTO` | object | `nonceBytes:12`、`tagBytes:16`、`aadBytes:10`、`keyBytes:32`、`saltBytes:10`、`keyXorBytes:8`、`cacheVersion:1` 等（两种布局共用同一 AEAD/封套参数） |
 | `LIMITS` | object | 体积/超时/重试/回读参数（见 §8、§7） |
 | `STATUS_STATES` | string[] | `synced`、`disconnected`、`pending` |
-| `ENV` | object | 四个环境变量名 |
+| `ENV` | object | 环境变量名：`port`、`credentialMode`、`clientRefresh`、`appOverride`、`strictBuildGuard`（`MAGPIE_TRAE_INTL_STRICT_BUILD_GUARD`）、`allowUnverifiedEmptyCatalog`（`MAGPIE_TRAE_INTL_ALLOW_UNVERIFIED_EMPTY_CATALOG`）。`strictBuildGuard` 默认在 profile 层读取（值为 `'1'` 时开启），显式布尔选项可覆盖；`allowUnverifiedEmptyCatalog` 在 sync 层默认读取（值为 `'1'` 时开启），显式布尔选项可覆盖 |
 
 约束：新增键不得复用既有键的含义；构建哈希只能来自实测，不得推测；真实 AAD 明文不得写入常量/文档/测试，只保存通用指令模式与 `aadSha256` 摘要。
 
@@ -80,6 +83,7 @@ export function ensureConfigDir(paths = resolvePaths()): string
 | `credential` | `<configDir>/local-credential.json` |
 | `lock` | `<configDir>/model-sync.lock` |
 | `status` | `<configDir>/sync-status.json` |
+| `verifiedBuilds` | `<configDir>/verified-builds.json`（公开构建指纹缓存，schema 见 §15.8） |
 | `clientRefreshStatus` | `<configDir>/client-refresh-status.json` |
 | `clientBackups` | `<configDir>/client-backups` |
 | `notifier` | `<packageRoot>/src/refresh-notifier.cjs` |
@@ -108,7 +112,7 @@ export function ensureConfigDir(paths = resolvePaths()): string
 
 候选顺序：`MAGPIE_TRAE_INTL_APP`（可指向 install 或 `resources/app`）→ `registry()` → `%LOCALAPPDATA%/Programs/Trae` → `%ProgramFiles%/Trae` → `%ProgramFiles(x86)%/Trae`。
 
-校验（全部通过才接受）：`Trae.exe` 是文件；`product.json` 可解析；`providerCode === 'i18n'`。`packageType` 缺失时接受，存在但不等于 `TRAE_I18N` 时拒绝（记为 rejected）。
+校验（全部通过才接受）：`Trae.exe` 是文件；`product.json` 可解析；`applicationName` 为 `trae`（大小写不敏感，缺省时 `readProduct` 仍接受，但 `resolveAppDir` 发现阶段要求 present/有效）；`providerCode === 'i18n'`。`packageType` 缺失时接受，存在但不等于 `TRAE_I18N` 时拒绝（记为 rejected）。
 抛：`trae_installation_unavailable`、`trae_platform_unsupported`。
 
 ### 2.3 `Product`
@@ -126,6 +130,8 @@ export function ensureConfigDir(paths = resolvePaths()): string
 | `agentAppId` | `agentAppId ?? APP_ID` | |
 | `hosts` | `bootConfig.agent` / `bootConfig.account`，缺失回退 `TRAE_HOSTS` | 仅保留四个区域键 |
 | `appDir` / `productFile` | 入参 | |
+
+`readProduct` 额外防护：`applicationName` 字段存在且 `String(...).toLowerCase() !== 'trae'` 时抛 `trae_product_not_international`（未提供该字段仍允许，兼容旧夹具）；`providerCode !== 'i18n'` 或 `packageType` 存在且非 `TRAE_I18N` 同样拒绝。
 
 抛：`trae_product_unreadable`、`trae_product_not_international`。
 实现约束：不把整个 `product.json` 挂到返回值上，不打印其内容。
@@ -195,11 +201,11 @@ export function buildHeaders(session, product): Record<string, string>
 | `x-user-region` | `session.region` |
 | `x-trae-client-type` | `ide` |
 | `content-type` | `application/json` |
-| `user-agent` | `magpie-agent-trae-intl/0.1.1` |
+| `user-agent` | `magpie-agent-trae-intl/0.2.0` |
 
 **不发送**：`x-uid`、`x-cloudide-token`、`cookie`、任何转发头、`x-forwarded-for`、`x-machine-id`。
 理由：最小化凭据面；`x-uid`/`x-machine-id` 在真实模型 API 上是否必需未验证（见 `architecture.md` §13.2）。若联调出现 401/403，先加 `x-uid` 并记录证据，再考虑设备头。
-- 3.6.38 会话头字段与此兼容：`authorization` 仍为 `Cloud-IDE-JWT <token>`，`x-app-version`/`x-ide-version=3.6.38`，`x-ide-version-code=20260212`，`x-user-region` 可为 `SG`（只读核对）。
+- 3.6.46 / 3.6.38 会话头字段与此兼容：`authorization` 仍为 `Cloud-IDE-JWT <token>`，`x-app-version` / `x-ide-version` 为 `3.6.46` 或 `3.6.38`，`x-ide-version-code=20260212`，`x-user-region` 可为 `SG`（只读核对）。
 
 抛：`trae_session_invalid`（`token`/`deviceId` 缺失或非字符串）。
 
@@ -209,33 +215,43 @@ export function buildHeaders(session, product): Record<string, string>
 
 ```js
 export function readNativeCredentialProfile(options = {}): CredentialProfile
+export function verifyCredentialProfileAgainstCatalog(profile, entries, options = {}): VerifyResult
+export function recordVerifiedBuild(cacheFile, profile): BuildCacheEntry|null
 export function encodeCredential(value, profile, nonce): string
 export function decodeCredential(value, profile): string
 export function localCredential(file, options = {}): string
 export function credentialMode(): 'native'|'plaintext'
 ```
 
-### 4.1 `readNativeCredentialProfile({ appDir?, local?, builds? })`
+### 4.1 `readNativeCredentialProfile({ appDir?, local?, builds?, env?, strictBuildGuard?, cacheFile? })`
 
 | 选项 | 默认 | 说明 |
 | --- | --- | --- |
 | `appDir` | `resolveAppDir().appDir` | |
 | `local` | `process.env.LOCALAPPDATA` | 仅测试注入 |
-| `builds` | `VERIFIED_BUILDS` | 仅测试注入；生产不得放宽；每条允许表项按 `layout` 解析（`dual-dll` / `harness-only`；测试省略 `layout` 时按非空 `aiAgent` 推断） |
+| `builds` | `VERIFIED_BUILDS` | 仅测试注入；生产不得放宽；每条允许表项按 `layout` 解析（`dual-dll` / `harness-only`；测试省略 `layout` 时按非空 `aiAgent` 推断）。`builds` 对象身份进入模块缓存键（WeakMap 编号） |
+| `env` | `process.env` | 注入环境：安装发现、严格模式默认值、默认缓存路径均读取它 |
+| `strictBuildGuard` | `env[ENV.strictBuildGuard] === '1'` | 显式布尔选项优先；显式 `false` 可覆盖环境变量 |
+| `cacheFile` | `<configDir>/verified-builds.json`（`resolvePaths(env)`） | `verified-builds.json` 路径；显式 `null` 表示禁用磁盘缓存 |
 
-算法：
+**双通道**：
 
-1. `version = readProduct(appDir).appVersion`；不在允许表 → `trae_credential_version_unsupported`。
-2. `layout = resolveBuildLayout(builds[version])`：必须为 `dual-dll` 或 `harness-only`，并具备该布局必需字段（`harness` + `aiAgent`，或 `harness` + `aadSha256`）；否则 `trae_credential_build_unsupported`。
-3. 目标文件：`<appDir>/modules/ai-agent/harness.dll`；`dual-dll` 另需 `ai_agent.dll`。`harness-only` **只扫描 `harness.dll`，不要求也不读取 `ai_agent.dll`**（存在也被忽略）。缺失必需文件 → `trae_installation_unavailable`。
-4. 内存缓存键 `identity = version | path:size:mtimeMs | [path:size:mtimeMs]`：`dual-dll` 依次包含 `harness.dll`/`ai_agent.dll`，`harness-only` 只包含 `harness.dll`；命中直接返回。
-5. `inspect(file, marker, prefixBytes)`：1 MiB 分块流式 SHA-256，跨块窗口找标记；只接受“前缀完整且标记在本分块内结束”的候选；候选必须恰好 1 个，否则 `trae_credential_profile_unknown`。
-6. 整文件 digest 校验：`dual-dll` 的 `harness.dll`/`ai_agent.dll` 分别等于 `builds[version].harness` / `.aiAgent`；`harness-only` 的 `harness.dll` 等于 `builds[version].harness`。任何不符 → `trae_credential_build_unsupported`。
-7. 形状与 AAD：
-   - `dual-dll`：`h` 匹配 `^[0-9a-f]{84}$`；`a` 匹配 `^[0-9a-f]{64}[0-9]{10}[0-9a-f]{20}$`；`a[0:64]===h[0:64]`；`a[74:94]===h[64:84]`；`aad=Buffer.from(a[64:74],'ascii')`。
-   - `harness-only`：`h` 匹配 `^[0-9a-f]{84}$`；在同一 `harness.dll` 内以 1 MiB 分块窗口扫描唯一指令模式 `48 B8 <8 ASCII digits> 48 89 44 24 20 66 C7 44 24 28 <2 ASCII digits>`（22 字节；数字槽为通配）；`aad` 必须是恰好 1 个候选的 10 个 ASCII 十进制字节（缺失/重复/非数字 → `trae_credential_profile_unknown`）；`sha256(aad) === builds[version].aadSha256`（3.6.38 当前值为 `20d4fe33…d2c10bf6`），否则 `trae_credential_build_unsupported`。
-8. 派生：`key=hex(h[0:64])`、`salt=hex(h[64:84])`、`key[i]^=salt[i] (i<8)`、`salt.fill(0)`；AEAD 与封套参数与 §4.2 相同。
-9. 返回 `Object.freeze({ id:`trae-intl-${version}:${harnessSha256}`, identity, version, key, aad, harnessSha256, aiAgentSha256, ... })`：`dual-dll` 的 `aiAgentSha256` 为 `ai_agent.dll` 摘要；`harness-only` 为 `null`，并附加 `aadSha256`（AAD 的 SHA-256 摘要）。
+- 先读 `version = readProduct(appDir).appVersion`。
+- **通道 1（精确白名单）**：`Object.hasOwn(builds, version)` 命中时保留现有精确逻辑。layout 必需字段（`harness` + `aiAgent`，或 `harness` + `aadSha256`）缺失 → `trae_credential_build_unsupported`。目标文件：`<appDir>/modules/ai-agent/harness.dll`；`dual-dll` 另需 `ai_agent.dll`。`harness-only` 只扫描 `harness.dll`，不要求也不读取 `ai_agent.dll`（存在也被忽略）。整文件 SHA-256 与 AAD 摘要必须逐一命中允许表；任何不符 → `trae_credential_build_unsupported`，**绝不允许回退 evergreen 或缓存**：
+  - `dual-dll`：`h` 匹配 `^[0-9a-f]{84}$`；`a` 匹配 `^[0-9a-f]{64}[0-9]{10}[0-9a-f]{20}$`；`a[0:64]===h[0:64]`；`a[74:94]===h[64:84]`；`aad=ASCII(a[64:74])`。
+  - `harness-only`：`h` 匹配 `^[0-9a-f]{84}$`；在 `harness.dll` 内唯一指令模式 `48 B8 <8 ASCII digits> 48 89 44 24 20 66 C7 44 24 28 <2 ASCII digits>` 提取 10 个 ASCII 十进制字节 AAD；`sha256(aad) === aadSha256`。
+  - 返回冻结 profile：`trust='verified'`, `verified=true`, `trust` 之外附加 `layout`、`platform:'win32'`、`arch:process.arch`、`aadSha256=sha256(aad)`（两种布局恒计算）、`harnessSha256`、`aiAgentSha256`（dual 为摘要，harness-only 为 `null`）。
+- **通道 2（evergreen 结构，未列白 3.6.x）**：
+  1. **先做严格门槛**：`strict = options.strictBuildGuard !== undefined ? options.strictBuildGuard === true : env[ENV.strictBuildGuard] === '1'`；若 `strict` 为真或 `version` 不匹配 `CREDENTIAL_EVERGREEN_PATTERN`（`^3\.6\.\d+$`），立即抛 `trae_credential_version_unsupported`。此检查发生在读取 `verified-builds.json` **之前**，因此严格模式/白名单拒绝永远不能被缓存绕过。
+  2. `stat <appDir>/modules/ai-agent/harness.dll` 必须是普通文件；缺失 → `trae_installation_unavailable`。`ai_agent.dll` 可选：仅在存在且为文件时才参与候选 D；读取失败不阻断候选 H。
+  3. 扫描 `harness.dll` 标记得 84-hex 前缀 `h` 与整文件 digest；标记/前缀形状不符 → `trae_credential_profile_unknown`。候选 H（harness-only）：在 `harness.dll` 中找唯一 AAD 立即数（`inspectAadInstruction`）；缺失/重复/非数字只把候选 H 记为无效（不直接抛错）。
+  4. 候选 D（dual-dll）：仅当 `ai_agent.dll` 为文件时扫描 94-hex 前缀，校验形状 `a[0:64]===h[0:64]`、`a[74:94]===h[64:84]`，AAD=`a[64:74]`；任何读取/形状/不变量失败只把候选 D 记为无效。
+  5. **选择规则**：仅 H 有效 → `harness-only`（忽略外来 `ai_agent.dll`，identity/缓存只跟踪 `harness.dll`）；仅 D 有效 → `dual-dll`；两者都有效且 AAD 相等 → **优先 `harness-only`**（防止残留旧 `ai_agent.dll` 误判 dual-dll 并绕过“harness-only 不可 provisional”）；两者都有效但 AAD 不同或均无效 → `trae_credential_profile_unknown`。
+  6. 选定后 `key=hex(h[0:64])`、`salt=hex(h[64:84])`、`key[i]^=salt[i] (i<8)`、`salt.fill(0)`；对 `LOCAL_TOKEN` 与空串做 `encodeCredential`/`decodeCredential` 往返自检，失败 → `trae_credential_self_check_failed`；计算 `harnessSha256`、`aiAgentSha256`（仅 dual）、`aadSha256=sha256(aad)`。
+  7. 跟踪文件：dual 为 `harness.dll`+`ai_agent.dll`，harness-only 仅 `harness.dll`。内存缓存键包含 `version`、`layout`、跟踪文件 `path:size:mtimeMs`、`strict`、`cacheFile`、`builds` 身份（WeakMap 编号）与允许表摘要字段；`identity` 字符串格式保持 `${version}|file:size:mtimeMs...`。
+  8. 磁盘缓存：仅当 `cacheFile` 中 `win32:<arch>:<version>:<layout>` 条目与派生 profile 的 `version/platform/arch/layout/harness/aiAgent/aadSha256/verifiedAt` 逐一全等才返回 `trust='cached'`, `verified=true`；缓存缺失/损坏/任一字段不符 → `trust='evergreen'`, `verified=false`。每次启动仍重扫并重算哈希，缓存只跳过目录 ak 证明。
+  9. 输出字段同通道 1，另加 `trust`、`verified`；profile 与返回值冻结。同一进程内 verify 升级后读回为 `cryptographically_verified`；只有新进程/新模块实例读取磁盘缓存才得到 `cached`。`empty_catalog_provisional` 只作为 `verifyCredentialProfileAgainstCatalog` 的返回结果出现，不会出现在 `profile.trust` 中（profile 本身保持 `evergreen`，或经升级为 `cryptographically_verified`）。
+- `id` 始终为 `trae-intl-<version>:<harnessSha256>`。
 
 **禁止**：固定偏移、把 key/salt/aad 明文写入任何文件或日志、在错误消息里带出 hex；仓库与文档不保存真实 AAD 明文。
 
@@ -261,12 +277,12 @@ encode(value, profile, nonce = randomBytes(12)):
 
 | 模式 | 行为 | 返回 | `credentialFormat` |
 | --- | --- | --- | --- |
-| `native`（默认） | 读缓存；`version===1 && mode==='native'` 且**当前 profile 能把缓存的 `ak` 解密回 `LOCAL_TOKEN`** 则原样复用（不要求缓存的 `profile` 字段等于当前 `profile.id`，因此 3.6.20 的兼容缓存升级到 3.6.38 后不会轮换 AK）；否则重新编码并自检 | 封套字符串 | `2` |
+| `native`（默认） | 读缓存；`version===1 && mode==='native'` 且**当前 profile 能把缓存的 `ak` 解密回 `LOCAL_TOKEN`** 则原样复用（不要求缓存的 `profile` 字段等于当前 `profile.id`，因此 3.6.20 的兼容缓存升级到 3.6.46 / 3.6.38 后不会轮换 AK）；否则重新编码并自检 | 封套字符串 | `2` |
 | `plaintext` | 不写缓存，直接返回 `LOCAL_TOKEN` | 标记原文 | `0` |
 
 - 写缓存：目录 `0700`、tmp `wx` + `0600` + rename；JSON 形如 `{version:1, mode, profile, ak}`。
 - 复用判定只看封套能否被当前 profile 解密回 `LOCAL_TOKEN`；缓存里的 `profile` 字段仅作诊断，记录最近一次重新编码时的 profile id，复用时不会改写缓存文件。
-- 兼容构建（如 3.6.20 缓存升级到 3.6.38，key/AAD 相同）复用同一 `ak`，避免无谓轮换 AK 进而触发对所有既有模型的更新。
+- 兼容构建（如 3.6.20 缓存升级到 3.6.46 / 3.6.38，key/AAD 相同）复用同一 `ak`，避免无谓轮换 AK 进而触发对所有既有模型的更新。
 - 非 ENOENT 的读取/解析错误 → `trae_credential_cache_unreadable`；自检失败 → `trae_credential_self_check_failed`。
 - `native` 但 `profile` 不可用 → `trae_credential_unavailable`（不自动降级到 plaintext）。
 
@@ -274,6 +290,31 @@ encode(value, profile, nonce = randomBytes(12)):
 
 - 读 `MAGPIE_TRAE_INTL_CREDENTIAL`；未设置或 `native` → `'native'`；`plaintext` → `'plaintext'`；其他 → `trae_credential_mode_invalid`。
 - 无副作用；不读文件。
+
+### 4.5 目录证明与公开指纹缓存
+
+#### `verifyCredentialProfileAgainstCatalog(profile, entries, { allowEmpty = false, cacheFile, requirePlaintext } = {})`
+
+用于在**任何云端写入之前**证明 evergreen profile：
+
+| 情况 | 行为 | 返回 / 抛错 |
+| --- | --- | --- |
+| `profile.verified === true`（`verified` / `cached` / 已升级） | 直接通过；不读 entries、不写缓存 | `{ok:true, trust: profile.trust, matched: 0, profile}` |
+| 非 verified；收集 `entries` 中非空字符串 `ak` 得到 `akEntries` | 逐条 `decodeCredential(ak, profile)`；指定字符串 `requirePlaintext` 时只有解密结果严格等于它才算匹配，否则仅 GCM 认证成功即匹配 | `matched > 0`：返回新的冻结升级 profile（`trust:'cryptographically_verified'`, `verified:true`）、更新模块缓存、调用 `recordVerifiedBuild(cacheFile, profile)`（写失败吞掉不阻断证明），响应 `{ok:true, trust:'cryptographically_verified', matched, profile}` |
+| 有 `akEntries` 但全部不匹配/解密失败 | 不改 profile、不写缓存 | 抛 `trae_credential_key_unverified` |
+| 无可用 ak 条目 | 仅当 `allowEmpty === true && profile.layout === 'dual-dll'` 返回 `{ok:true, trust:'empty_catalog_provisional', provisional:true, matched:0, profile}`；`profile` 本身不被升级、不写缓存。`harness-only`（含残留 `ai_agent.dll` 被判为 harness-only 的构建）**永不 provisional** | 否则抛 `trae_credential_empty_catalog_unverified` |
+| `profile` 不可用（无合法 32 字节 key / Buffer aad） | — | 抛 `trae_credential_unavailable` |
+
+- `allowEmpty` 默认 `false`。sync 层可由选项或 `ENV.allowUnverifiedEmptyCatalog === '1'` 显式开启。
+- 目录验证只把账户既有 `ak` 密文读入内存尝试解密，不记录/不打印/不落盘。账户证明允许任意明文（用户自己的上游 key）；冷启动自产条目用 `requirePlaintext:LOCAL_TOKEN` 防止非自产明文误升级。
+- `cacheFile` 仅在 `matched > 0` 时写入公开指纹缓存；provisional/失败路径不写。
+
+#### `recordVerifiedBuild(cacheFile, profile)`
+
+- 写入/合并 `<configDir>/verified-builds.json`（schema 见 §15.8）。条目固定为 `{version, platform:'win32', arch, layout, harness:harnessSha256, aiAgent:aiAgentSha256|null, aadSha256, verifiedAt}`；`dual-dll` 必须同时存 `harness` 与 `aiAgent` 摘要，`harness-only` 的 `aiAgent` 为 `null`。
+- 不保存 key/salt/AAD 明文/token/ak；保留文件中其它构建条目；缓存文件损坏时视为空文件重写。
+- 原子写：目录 `0700`、临时文件 `wx`/`0600` + rename；写失败抛 `sync_file_unwritable`；非法入参返回 `null`。
+- 匹配（`readNativeCredentialProfile` 读取时）要求 `win32:<arch>:<version>:<layout>` 键存在且上述字段逐一全等（含 `aiAgent===null` 语义）；任一不符、未知 schema 版本或损坏即视为未缓存。
 
 ---
 
@@ -298,12 +339,12 @@ export function resolveOrigin(options = {}): string
 | `request` | `fetch` | `(url, init) => Promise<Response>`；测试注入 |
 | `origin` | `resolveOrigin({session, product})` | `https://<host>`，无尾斜杠 |
 | `product` | `undefined` | 供 `buildHeaders` 用；缺省时用 `session.productVersion` + fallback |
-| `catalog` | `'batch'` | `'batch'|'model_list'|'auto'`；`batch` 是 3.6.38 实测唯一可用策略；`model_list` 仅作探针/旧构建回退，3.6.38 返回 HTTP 400 / 业务码 4001 |
-| `envelope` | `false` | 目录调用是否带 `Request: {}`；国际版 3.6.20 实测带 `Request` 返回 400，3.6.38 同样被拒，`true` 仅保留给探针 |
+| `catalog` | `'batch'` | `'batch'|'model_list'|'auto'`；`batch` 是 3.6.46 / 3.6.38 实测唯一可用策略；`model_list` 仅作探针/旧构建回退，3.6.46 / 3.6.38 返回 HTTP 400 / 业务码 4001 |
+| `envelope` | `false` | 目录调用是否带 `Request: {}`；国际版 3.6.20 实测带 `Request` 返回 400，3.6.46 / 3.6.38 同样被拒，`true` 仅保留给探针 |
 | `functions` | `BATCH_DEFAULTS.functions` | batch 的 function 列表 |
 | `timeoutMs` | `LIMITS.apiTimeoutMs` | |
 | `encodeEmptySecret` | `undefined` | `() => string`；`undefined` 表示不编码空 SK |
-| `idType` | `'number'` | `'string'|'number'`；国际版实测 update 拒绝字符串 id（400），默认发数字；3.6.38 回读 `custom_model_id` 同为 number |
+| `idType` | `'number'` | `'string'|'number'`；国际版实测 update 拒绝字符串 id（400），默认发数字；3.6.46 / 3.6.38 回读 `custom_model_id` 同为 number |
 | `httpGet` | 内部 `httpGetJson`（`node:http`/`node:https`） | `(url, {headers, body, timeoutMs}) => Promise<{status, text}>`；`model_list` 的 GET-with-body 传输，测试可注入 |
 
 ### 5.2 `list({ strategy? })`
@@ -323,7 +364,7 @@ export function resolveOrigin(options = {}): string
 }
 ```
 
-> 国际版 3.6.20 实测（2026-11-21）：`functions:['chat','builder']` 等生成客户端变体与带 `Request` 封套的请求返回 400；上表形状返回 200（见 `src/constants.mjs` 的 `BATCH_DEFAULTS` 注释）。3.6.38 只读复测：上表默认形状仍返回 200，带 `Request` 封套仍返回 400。
+> 国际版 3.6.20 实测（2026-11-21）：`functions:['chat','builder']` 等生成客户端变体与带 `Request` 封套的请求返回 400；上表形状返回 200（见 `src/constants.mjs` 的 `BATCH_DEFAULTS` 注释）。3.6.46 / 3.6.38 只读复测：上表默认形状仍返回 200，带 `Request` 封套仍返回 400。
 
 **解析规则**（必须同时容忍两种层级）：
 
@@ -332,38 +373,38 @@ export function resolveOrigin(options = {}): string
 3. 对象：键是 function 名；数组：元素是分组，function 名取 `group.function ?? group.name ?? index`。
 4. 每组 `error_code` 非空且不为 `0`/`'0'` → `trae_catalog_<error_code>`。
 5. 遍历 `group.config_info_list[]` → `info.model_detail_list[]`。
-6. `custom_config`：string → `JSON.parse`（失败按 `{}` 处理并保留原值到 `raw`）；object → 原样；`null`/非对象 → `{}`。3.6.38 回读为 object（含 `is_custom_base_url` / `is_custom_model_id`，无 `sk`）。
-7. `id = String(cc.custom_model_id ?? detail.custom_model_id ?? '')`；3.6.38 的 `custom_model_id` 为 number，归一为字符串；空则跳过。
+6. `custom_config`：string → `JSON.parse`（失败按 `{}` 处理并保留原值到 `raw`）；object → 原样；`null`/非对象 → `{}`。3.6.46 / 3.6.38 回读为 object（含 `is_custom_base_url` / `is_custom_model_id`，无 `sk`）。
+7. `id = String(cc.custom_model_id ?? detail.custom_model_id ?? '')`；3.6.46 / 3.6.38 的 `custom_model_id` 为 number，归一为字符串；空则跳过。
 8. `model = detail.model_name ?? detail.name ?? ''`；`provider = detail.provider ?? PROVIDER`。
 9. `name = info.display_config?.display_name ?? info.config_name ?? model`。
-10. `ak = cc.ak`（存在时）；`sk = cc.sk ?? ''`（3.6.38 不回显 → `""`）；`baseURL = cc.base_url`；`status = cc.status !== false`；`authType/configSource/customModelType` 取自 `cc` 对应字段；`clientConnect` 取自 `cc.client_connect ?? detail.client_connect`。
-11. `detail = { multimodal: !!(info.display_config?.multimodal ?? detail.multimodal), model_hyper_params, max_turn }`：`model_hyper_params` 只包含存在（非 `undefined`/`null`）的 `max_tokens`（来自 `detail`）、`prompt_max_tokens`（来自 `detail`）、`thinking_enable`、`reasoning_param`（来自 `cc`）；`max_turn` 为有限数字时保留，否则默认 `500`。3.6.38 回读携带 `max_tokens`/`prompt_max_tokens`。
+10. `ak = cc.ak`（存在时）；`sk = cc.sk ?? ''`（3.6.46 / 3.6.38 不回显 → `""`）；`baseURL = cc.base_url`；`status = cc.status !== false`；`authType/configSource/customModelType` 取自 `cc` 对应字段；`clientConnect` 取自 `cc.client_connect ?? detail.client_connect`。
+11. `detail = { multimodal: !!(info.display_config?.multimodal ?? detail.multimodal), model_hyper_params, max_turn }`：`model_hyper_params` 只包含存在（非 `undefined`/`null`）的 `max_tokens`（来自 `detail`）、`prompt_max_tokens`（来自 `detail`）、`thinking_enable`、`reasoning_param`（来自 `cc`）；`max_turn` 为有限数字时保留，否则默认 `500`。3.6.46 / 3.6.38 回读携带 `max_tokens`/`prompt_max_tokens`。
 12. 同名 id 去重：先出现者为准，后来者只补空字段。
 
-**model_list 请求**：`GET ${origin}${API_PREFIX}/model_list?type=`，body `{"Request":{}}`，通过 `options.httpGet`（默认 `api.mjs` 内的 `httpGetJson`，基于 `node:http`/`node:https`）发送；WHATWG `fetch` 不能发送 GET body。错误映射：先解析 JSON——存在非零业务 `code` 时抛 `trae_api_<code>`（3.6.38 实测 HTTP 400 + `{code:4001,...}` → `trae_api_4001`）；解析失败时非 2xx 抛 `trae_api_<status>`、2xx 抛 `trae_response_<status>`；非 2xx 且无业务码抛 `trae_api_<status>`。
+**model_list 请求**：`GET ${origin}${API_PREFIX}/model_list?type=`，body `{"Request":{}}`，通过 `options.httpGet`（默认 `api.mjs` 内的 `httpGetJson`，基于 `node:http`/`node:https`）发送；WHATWG `fetch` 不能发送 GET body。错误映射：先解析 JSON——存在非零业务 `code` 时抛 `trae_api_<code>`（3.6.46 / 3.6.38 实测 HTTP 400 + `{code:4001,...}` → `trae_api_4001`）；解析失败时非 2xx 抛 `trae_api_<status>`、2xx 抛 `trae_response_<status>`；非 2xx 且无业务码抛 `trae_api_<status>`。
 
-**model_list 解析**：`data.model_list[]`；`id=String(custom_model_id)`、`model=model_name ?? name`、`provider`、`name=display_name ?? name`、`ak/sk/base_url/status/auth_type/config_source/custom_model_type/client_connect` 取顶层（`sk` 缺失归一为 `""`）；`custom_config` 对象或字符串解析（3.6.38 为 object）；`detail` 按 §5.2 同一规则由 `multimodal/max_tokens/prompt_max_tokens/thinking_enable/reasoning_param/max_turn` 组装，缺失字段省略。
+**model_list 解析**：`data.model_list[]`；`id=String(custom_model_id)`、`model=model_name ?? name`、`provider`、`name=display_name ?? name`、`ak/sk/base_url/status/auth_type/config_source/custom_model_type/client_connect` 取顶层（`sk` 缺失归一为 `""`）；`custom_config` 对象或字符串解析（3.6.46 / 3.6.38 为 object）；`detail` 按 §5.2 同一规则由 `multimodal/max_tokens/prompt_max_tokens/thinking_enable/reasoning_param/max_turn` 组装，缺失字段省略。
 
-**auto**：先 batch；仅当错误码为 `trae_catalog_unknown` 时回退 model_list。认证/网络错误不得回退；3.6.38 上回退会得到 `trae_api_4001`。
+**auto**：先 batch；仅当错误码为 `trae_catalog_unknown` 时回退 model_list。认证/网络错误不得回退；3.6.46 / 3.6.38 上回退会得到 `trae_api_4001`。
 
 ### 5.3 `CatalogEntry`
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `id` | string | 服务器 `custom_model_id`（3.6.38 为 number，归一为字符串） |
+| `id` | string | 服务器 `custom_model_id`（3.6.46 / 3.6.38 为 number，归一为字符串） |
 | `model` | string | `model_name` / `name` |
 | `provider` | string | |
 | `name` | string | 显示名 |
 | `ak` | string? | 服务器返回的封套 |
-| `sk` | string? | `custom_config.sk`；缺失时 `""`（3.6.38 不回显 `sk`） |
+| `sk` | string? | `custom_config.sk`；缺失时 `""`（3.6.46 / 3.6.38 不回显 `sk`） |
 | `baseURL` | string? | |
 | `status` | boolean | |
 | `authType` | number? | |
 | `configSource` | number? | |
 | `customModelType` | string? | |
 | `clientConnect` | boolean? | `true` 表示原生客户端本地直连 `base_url` |
-| `config` | object | 解析后的 `custom_config`，永不是原始字符串（3.6.38 为 object，旧构建可能是 JSON 字符串） |
-| `detail` | object | `{multimodal, model_hyper_params, max_turn}`；`model_hyper_params` 只含回读中存在的字段（3.6.38 含 `max_tokens`/`prompt_max_tokens`） |
+| `config` | object | 解析后的 `custom_config`，永不是原始字符串（3.6.46 / 3.6.38 为 object，旧构建可能是 JSON 字符串） |
+| `detail` | object | `{multimodal, model_hyper_params, max_turn}`；`model_hyper_params` 只含回读中存在的字段（3.6.46 / 3.6.38 含 `max_tokens`/`prompt_max_tokens`） |
 | `raw` | object? | 仅供还原的服务器原始子集（仅在字符串 `custom_config` 解析失败且原文非空时保留；不得含额外凭据） |
 
 ### 5.4 CRUD
@@ -390,11 +431,11 @@ export function resolveOrigin(options = {}): string
 ```
 
 - `ak` 只在调用方提供且与服务器当前值不同时出现（原生编辑器的行为）。
-- `id` 默认发**数字**（`idType:'number'`，2026-11-21 在 3.6.20 实测字符串 id 被 update 400 拒绝；3.6.38 目录回读 `custom_model_id` 同为 number）；`idType:'string'` 仅作探针，此时 `id = String(id)`。数字模式下非安全非负整数 → `trae_model_id_invalid`。
+- `id` 默认发**数字**（`idType:'number'`，2026-11-21 在 3.6.20 实测字符串 id 被 update 400 拒绝；3.6.46 / 3.6.38 目录回读 `custom_model_id` 同为 number）；`idType:'string'` 仅作探针，此时 `id = String(id)`。数字模式下非安全非负整数 → `trae_model_id_invalid`。
 
 `remove(entry)` → 同一接口，body **恰好** `{"action":"delete","id":<number>}`（随 `idType`，默认数字，见上）；不带 `sk`，因此不触发空 SK 编码。
 
-> 3.6.38 的 `add_custom_model` / `update_custom_model` 写请求与真实账号同步收敛**尚未端到端验证**；当前写请求契约沿用 3.6.20 实测形状。
+> 3.6.46 / 3.6.38 的 `add_custom_model` / `update_custom_model` 写请求与真实账号同步收敛**尚未端到端验证**；当前写请求契约沿用 3.6.20 实测形状。
 
 ### 5.5 `call(method, body)`
 
@@ -429,7 +470,7 @@ export async function withLock(file, fn): Promise<any>
 
 ### 6.1 `syncPaths(home = os.homedir())`
 
-返回 `{control, state, credential, lock, status}`，**必须**委托 `resolvePaths({HOME: home})`，不得重复拼 `CONFIG_DIR_NAME`。
+返回 `{control, state, credential, lock, status, verifiedBuilds}`，**必须**委托 `resolvePaths({HOME: home})`，不得重复拼 `CONFIG_DIR_NAME`。`verifiedBuilds` 为 `<configDir>/verified-builds.json`。
 
 ### 6.2 `readJson(file, fallback)`
 
@@ -496,39 +537,48 @@ export function startModelSync(options = {}): {ready: Promise<void>, stop: () =>
 
 | 选项 | 默认 | 说明 |
 | --- | --- | --- |
-| `paths` | `syncPaths()` | |
-| `apiFactory` | `async () => new TraeAPI(readSession(), { product: readProduct(resolveAppDir().appDir) })` | 可注入假 API |
-| `credentialFactory` | `localCredential` | `(file) => string|Promise<string>` |
+| `paths` | `syncPaths()` | `verifiedBuilds` 缺失时回退为 `state` 同目录的 `verified-builds.json` |
+| `apiFactory` | `async ({ encodeEmptySecret }) => new TraeAPI(readSession(), { product: readProduct(resolveAppDir().appDir), encodeEmptySecret })` | 接收 `{encodeEmptySecret}` 上下文；`async () => api` 旧测试仍兼容；默认工厂使用传入的 encoder |
+| `credentialFactory` | `localCredential`（`native` 时使用同一 verified profile；`plaintext` 不解析 profile） | `(file, options?) => string|Promise<string>`；提供自定义 `credentialFactory` 时跳过目录验证且不写 `trust` |
+| `profileFactory` | `() => readNativeCredentialProfile({ cacheFile: paths.verifiedBuilds, strictBuildGuard? })` | 惰性解析一次；失败原样上抛。`encodeEmptySecret` 与 `localCredential` 使用同一 profile |
+| `strictBuildGuard` | 读取 `ENV.strictBuildGuard` | 显式布尔选项覆盖 |
+| `allowUnverifiedEmptyCatalog` | 读取 `ENV.allowUnverifiedEmptyCatalog`（`'1'`） | 显式布尔选项覆盖；默认 `false` |
 | `port` | `DEFAULT_PORT` | |
 | `endpoint` | 由 port 推导 | 测试可覆盖 |
 | `sleep` | `setTimeout(...,200)` | 回读间隔 |
 | `now` | `() => new Date().toISOString()` | |
-| `catalog` | `'batch'` | 传给 API；3.6.38 上唯一实测可用策略，`model_list` 返回 400 / 业务码 4001 |
+| `catalog` | `'batch'` | 传给 API；3.6.46 / 3.6.38 上唯一实测可用策略，`model_list` 返回 400 / 业务码 4001 |
 
 流程（顺序不可交换）：
 
 1. `withLock(paths.lock)`。
 2. `control = readJson(paths.connection, null)`；`connected = control?.version===2 && typeof control.gatewayKey==='string' && !!control.gatewayKey && Array.isArray(control.models)`。
-3. `state = readJson(paths.state, null)`；`!connected && !state` → 返回 `{state:'disconnected', models:0, warnings:[], revision:'', updatedAt:now()}`，**不写 status**。
-4. `api = await apiFactory()`；`state?.account !== api.session.account` → `trae_account_changed`（零写入）。
+3. `state = readJson(paths.state, null)`；`!connected && !state` → 返回 `{state:'disconnected', models:0, warnings:[], revision:'', updatedAt:now()}`（**无 trust**、**不写 status**、不读 credential mode/profile）。
+4. `mode = credentialMode()` **只读一次**；`api = await apiFactory({ encodeEmptySecret })`；`state?.account !== api.session.account` → `trae_account_changed`（零写入）。
 5. `remote = await api.list({strategy: options.catalog})`。
-6. 初始化/升级日志：`{version:2, account, entries:{}, pending:null}`；版本不在 `[1,2]` → `sync_state_version_unknown`。
-7. `endpoint = options.endpoint ?? http://127.0.0.1:<port>/v1/chat/completions`。
-8. `ak = connected ? await credentialFactory(paths.credential) : undefined`；`desired = connected ? control.models.map(m => modelRequest(m, endpoint, ak)) : []`；`format = credentialMode() === 'native' ? 2 : 0`。
-9. 恢复 pending（§7.3）。
-10. 期望循环（§7.4）。
-11. 释放循环（§7.5）。
-12. `revision = sha256(JSON.stringify(remote.map(e => [e.id, fingerprint(e)]).sort()))`（小写 hex）。
-13. 写 status：`{state: connected?'synced':'disconnected', models: desired.length, warnings, revision, updatedAt, origin}`。
-14. 返回同一对象。
+6. **目录验证（新）**：仅当 `connected && mode==='native' && 未提供自定义 credentialFactory` 时，`verifyCredentialProfileAgainstCatalog(currentProfile(), remote, {allowEmpty, cacheFile})`。失败（`trae_credential_key_unverified` / `trae_credential_empty_catalog_unverified` / profile 错误）时**尚未创建/改写 state、未进入 pending 恢复、零云端写入**，直接抛错；成功则后续 `encodeEmptySecret`/`localCredential`/期望循环都使用返回的升级 profile。
+7. 初始化/升级日志：`{version:2, account, entries:{}, pending:null}`；版本不在 `[1,2]` → `sync_state_version_unknown`；v1→v2 升级与原逻辑不变。
+8. `endpoint = options.endpoint ?? http://127.0.0.1:<port>/v1/chat/completions`。
+9. `ak = connected ? await credentialFactory(paths.credential) : undefined`（断开时不调用、不解析 profile）；`desired = connected ? control.models.map(m => modelRequest(m, endpoint, ak)) : []`；`format = mode === 'native' ? 2 : 0`。
+10. 恢复 pending（§7.3）。
+11. 期望循环（§7.4）。冷启动 provisional 时，本 pass 内**首个自产 add** 回读后调用 `verifyCredentialProfileAgainstCatalog(profile, [entry], {cacheFile, requirePlaintext: LOCAL_TOKEN})`：成功则升级 profile 并把 `trust` 置为 `cryptographically_verified` 并写公开缓存；失败按机器码抛出（pending add 保留，下次可恢复）。
+12. 释放循环（§7.5）。
+13. `revision = sha256(JSON.stringify(remote.map(e => [e.id, fingerprint(e)]).sort()))`（小写 hex）。
+14. 结果/status：`{state: connected?'synced':'disconnected', models: desired.length, warnings, revision, updatedAt, origin, ...(trust? {trust}: {})}`。`trust` 仅在实际验证时出现且在 `CREDENTIAL_TRUST` 枚举内：allowlist `'verified'`、磁盘缓存 `'cached'`、evergreen 目录证明/首 add 升级 `'cryptographically_verified'`、provisional 且本 pass 无 add 时为 `'empty_catalog_provisional'`；自定义 `credentialFactory`、`plaintext` 模式、断开/早退**不带 `trust`**（断开早退保持原精确对象）。同步产物实际只会写出上述 4 个值；`evergreen` 是 `CREDENTIAL_TRUST` 枚举成员，同步从不写出，仅作为 `/health` 读出清洗与 CLI sanitizer 的宽容白名单值（面向旧/外部状态文件）。
+15. 写 status = 同一结果对象；返回同一对象。
+
+**失败状态差异**：`syncModels` 本身只抛机器码且**不写 status**；后台 `startModelSync` 捕获异常后写 `{state:'pending', code, updatedAt}`；前台 CLI `node cli.mjs sync` 捕获后只打印 `{error: code}` 并 exit 1，**不改 status**（与后台 pending 区别明确，见 §13）。
+**断开/释放不解析 profile**：断开 pass 只 `api.list` + 撤回日志条目，不调用 `profileFactory` 或 `encodeEmptySecret`；见 §7.3 pending update 的空 SK 规则与 §7.5 的 `omitUnknownSecret`。
 
 ### 7.3 pending 恢复
 
 | pending | 步骤 |
 | --- | --- |
 | `add` | `found = remote.filter(matching(e, pending.request) && e.name === pending.request.display_name)`；>1 → `ambiguous_managed_model`；1 → `entries[model]={id, created:true, last:fingerprint, credentialFormat}`；0 → 什么都不做；最后清 pending 并保存 |
-| `update` | `entry = remote.find(id === String(body.id))`；缺失 → `trae_pending_model_missing`；`applied = desiredMatches(entry, target, body.status)`，`target.ak = body.ak ?? before.ak`；未生效且指纹 ≠ `before` 指纹 → `trae_pending_model_edited`；`!applied || credentialFormat === 2` → 重放 `update` 并回读；回读不满足 → `trae_model_update_unverified`；更新 `last`/`credentialFormat`；`release` 为真则删条目；清 pending |
+| `update` | `entry = remote.find(id === String(body.id))`；缺失 → `trae_pending_model_missing`；`applied = desiredMatches(entry, target, body.status)`，`target.ak = body.ak ?? before.ak`；未生效且指纹 ≠ `before` 指纹 → `trae_pending_model_edited`；重放条件：`!applied || (connected && credentialFormat === 2)`。**断开时**仅在 `!applied` 时重放，且若 `expected.sk === ''` 构造 `replayBody` 删除 `sk` 字段（非空 `sk` 原样保留），跳过 `connected && credentialFormat===2` 的纯格式修复重放；**已连接时**重放 `expected`（空 SK 由 API encoder 编码）。回读不满足 → `trae_model_update_unverified`；更新 `last`/`credentialFormat`；`release` 为真则删条目；清 pending |
 | `delete` | 条目仍在：指纹 ≠ `before` → `trae_pending_model_edited`；否则重删并回读，仍在 → `trae_model_delete_unverified`；不在 → 删除条目；清 pending |
+
+> 断开/释放安全：pending add/delete、remove、disconnect 释放、release-restore pending update 均不调用 `encodeEmptySecret`/不解析 profile。release-restore 的 `updateBody(..., {omitUnknownSecret:true})` 仅省略空/未知 `sk`，非空原始 `sk` 原样发送（非空不会触发 `TraeAPI.call` 的空 SK 编码）。
 
 ### 7.4 期望循环
 
@@ -543,7 +593,7 @@ export function startModelSync(options = {}): {ready: Promise<void>, stop: () =>
 4. `managed.last && managed.last !== fingerprint(entry)` → 警告 `model_edited_in_trae`，`continue`。
 5. `!desiredMatches(entry, request) || managed.credentialFormat !== format` → 写 pending update → `update` → 回读 → 不满足 → `trae_model_update_unverified` → 更新 `last`/`credentialFormat` → 清 pending。
 
-`desiredMatches(entry, request, status = true)`：精确三元组 `matching`、`entry.ak === request.ak`、`entry.name === request.display_name`、`entry.status === status`、`Boolean(entry.detail?.multimodal) === Boolean(request.config_detail?.multimodal)`、`(entry.detail?.max_turn ?? 500) === (request.config_detail?.max_turn ?? 500)`，并比较目录回显的 `model_hyper_params`：只比较回读中存在的字段（3.6.38 回显 `max_tokens`/`prompt_max_tokens`，故这些字段参与比较；3.6.20 不回显则跳过）；`thinking_enable` 请求为 `0` 时允许回显缺失或 `0`，请求为 `1` 时必须回显 `1`；`reasoning_param` 请求存在时必须与回读一致。回读中缺失的请求字段跳过（避免与服务端保留值形成更新死循环）。
+`desiredMatches(entry, request, status = true)`：精确三元组 `matching`、`entry.ak === request.ak`、`entry.name === request.display_name`、`entry.status === status`、`Boolean(entry.detail?.multimodal) === Boolean(request.config_detail?.multimodal)`、`(entry.detail?.max_turn ?? 500) === (request.config_detail?.max_turn ?? 500)`，并比较目录回显的 `model_hyper_params`：只比较回读中存在的字段（3.6.46 / 3.6.38 回显 `max_tokens`/`prompt_max_tokens`，故这些字段参与比较；3.6.20 不回显则跳过）；`thinking_enable` 请求为 `0` 时允许回显缺失或 `0`，请求为 `1` 时必须回显 `1`；`reasoning_param` 请求存在时必须与回读一致。回读中缺失的请求字段跳过（避免与服务端保留值形成更新死循环）。
 
 ### 7.5 释放循环
 
@@ -609,7 +659,7 @@ export function startHost(options = {}): {ready, stop}
 ```json
 {
   "name": "magpie-trae-intl",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "connected": true,
   "sync": {
     "state": "synced|disconnected|pending|unknown",
@@ -617,6 +667,7 @@ export function startHost(options = {}): {ready, stop}
     "code": "optional_machine_code",
     "revision": "64hex",
     "updatedAt": "ISO",
+    "trust": "verified|cached|cryptographically_verified|empty_catalog_provisional (optional; whitelist also tolerates evergreen)",
     "warnings": [{ "model": "...", "code": "..." }]
   },
   "credential": { "mode": "native|plaintext" },
@@ -629,7 +680,8 @@ export function startHost(options = {}): {ready, stop}
 }
 ```
 
-- `sync` 字段白名单清洗：`state` 只允许四值；`code` 匹配 `^[a-z][a-z0-9_]*$`；`revision` 必须 64 位小写 hex；`warnings` 只保留 `{model,code}` 字符串。读不到 status → `{state:'pending', code:'sync_status_unavailable'}`。
+- `sync` 字段白名单清洗：`state` 只允许四值；`code` 匹配 `^[a-z][a-z0-9_]*$`；`revision` 必须 64 位小写 hex；`trust` 仅当值在完整 `CREDENTIAL_TRUST` 枚举内（`verified` / `cached` / `evergreen` / `cryptographically_verified` / `empty_catalog_provisional`）时转发，其中 `evergreen` 只作为旧/外部状态文件的宽容白名单值（同步产物本身不会写出），其余丢弃；`warnings` 只保留 `{model,code}` 字符串。读不到 status → `{state:'pending', code:'sync_status_unavailable'}`。
+- 凭据解码：`makeDefaultDecoder` 无参调用 `readNativeCredentialProfile()`，因此 `ENV.strictBuildGuard` 默认生效（strict 下未列白 3.6.x 会返回 `null` → native 封套 401）；evergreen/cached 结构 profile 仍需在 `decodeCredential` 中通过 GCM 认证解出公开 `LOCAL_TOKEN`；明文 `LOCAL_TOKEN` 按 D9 始终接受。解码失败不会扩大桥边界。
 - `models` 仅在 `exposeModels:true` 时出现；默认不暴露模型 id/名称。
 - 永不返回 `gatewayKey`、`baseURL`、`ak`、`sk`、`token`。
 - `received`/`lastInbound` 只统计非 `/health` 请求。
@@ -650,7 +702,7 @@ export function startHost(options = {}): {ready, stop}
 - body ≤ `maxBodyBytes`；JSON 对象；`model` 非空 string；`messages` 数组。
 - `model` 必须在 `connection.models[].id` 中，否则 404。
 - 转发体：解析后重新 `JSON.stringify`，字段不改；`stream`、`tools`、图片、`reasoning_effort` 原样保留。
-- 上游头：`Bearer ${gatewayKey}`、`content-type`、`content-length`、`user-agent: magpie-agent-trae-intl/0.1.1`、`accept`（按请求 `stream`）、可选 `x-magpie-conversation`（`[A-Za-z0-9_.:-]{1,200}`）。
+- 上游头：`Bearer ${gatewayKey}`、`content-type`、`content-length`、`user-agent: magpie-agent-trae-intl/0.2.0`、`accept`（按请求 `stream`）、可选 `x-magpie-conversation`（`[A-Za-z0-9_.:-]{1,200}`）。
 - 不转发任何入站头。
 - 上游协议按 `baseURL` 选择 `http`/`https`；`setTimeout(upstreamTimeoutMs, destroy)`。
 - 响应头只复制 `content-type`、`content-encoding`、`retry-after`，另加 `cache-control: no-store`、`x-accel-buffering: no`。
@@ -677,7 +729,7 @@ export function installClientRefresh(options = {}): ClientRefreshResult
 export function restoreClient(options = {}): ClientRefreshResult
 ```
 
-`MAIN_SHA256` = `{"3.6.20": "8b2bf9bb…fa426dc2"}`（来自 `constants.MAIN_SHA256_TABLE`，与 `VERIFIED_BUILDS['3.6.20'].mainJs` 一致）。这是**热刷新允许表**，与凭据允许表 `VERIFIED_BUILDS`（含 `3.6.20` / `3.6.38`）分离：`3.6.38` 不在 `MAIN_SHA256` 中，因此即使显式传入 `expectedHash`，install 也会因版本不在表内抛 `trae_client_refresh_build_unsupported`，restore 返回 `absent` 且不写盘；`doctor` 对 3.6.38 报 `clientRefresh: 'unsupported'`。待 3.6.38 热刷新运行时（含 notifier 窗口 URL 匹配）核对完成后，才可单独把其 `mainJs` 哈希加入该表。
+`MAIN_SHA256` = `{"3.6.20": "8b2bf9bb…fa426dc2"}`（来自 `constants.MAIN_SHA256_TABLE`，与 `VERIFIED_BUILDS['3.6.20'].mainJs` 一致）。这是**热刷新允许表**，与凭据允许表 `VERIFIED_BUILDS`（含 `3.6.20` / `3.6.38` / `3.6.46`）分离：`3.6.46 / 3.6.38` 不在 `MAIN_SHA256` 中，因此即使显式传入 `expectedHash`，install 也会因版本不在表内抛 `trae_client_refresh_build_unsupported`，restore 返回 `absent` 且不写盘；`doctor` 对 3.6.46 / 3.6.38 报 `clientRefresh: 'unsupported'`。待 3.6.46 / 3.6.38 热刷新运行时（含 notifier 窗口 URL 匹配）核对完成后，才可单独把其 `mainJs` 哈希加入该表。
 
 选项：
 
@@ -708,7 +760,7 @@ loader 文本（插在最后一个 `//# sourceMappingURL` 之前，缺失时追�
 import("./magpie-model-refresh.cjs").then(m => (m.default ?? m).startNotifier()).catch(() => {});
 ```
 
-3.6.38 的 `out/main.js` 仍以单一 `//# sourceMappingURL` 结尾，临时副本上的 `node --check` 也通过；但其 `out/main.js` 中没有通知器要求的字面窗口前缀 `vscode-file://vscode-app/`（只有无斜杠的 origin 字符串与 authority=`vscode-app` 的 URI 构造），运行时窗口匹配未验证，因此 3.6.38 **不在** `MAIN_SHA256` 热刷新允许表中。备份路径按 `<version>` 分目录（`client-backups/<version>/`）。3.6.20 的补丁也只做过临时副本语法检查，真实客户端运行时行为**尚未端到端验证**，且默认关闭。
+3.6.46 / 3.6.38 的 `out/main.js` 仍以单一 `//# sourceMappingURL` 结尾，临时副本上的 `node --check` 也通过；但其 `out/main.js` 中没有通知器要求的字面窗口前缀 `vscode-file://vscode-app/`（只有无斜杠的 origin 字符串与 authority=`vscode-app` 的 URI 构造），运行时窗口匹配未验证，因此 3.6.46 / 3.6.38 **不在** `MAIN_SHA256` 热刷新允许表中。备份路径按 `<version>` 分目录（`client-backups/<version>/`）。3.6.20 的补丁也只做过临时副本语法检查，真实客户端运行时行为**尚未端到端验证**，且默认关闭。
 
 返回：
 
@@ -719,7 +771,7 @@ import("./magpie-model-refresh.cjs").then(m => (m.default ?? m).startNotifier())
 
 `restoreClient(options)`：`installClientRefresh({...options, restore:true})` 的薄包装；没有备份且没有已知 loader 时返回 `{state:'absent', changed:false}`，不抛错；没有备份但剥离已知 loader 后哈希命中时仍可还原。若当前 `main.js` 含未知修改（剥离后哈希不符）则拒绝覆写（`trae_client_refresh_build_unsupported`）；`trae_client_not_installed` 被转为 `{state:'absent', version:'', changed:false}`。
 
-**默认关闭**：`index.mjs` 只在 `options.clientRefresh === true` 或 `MAGPIE_TRAE_INTL_CLIENT_REFRESH=1` 时调用；CLI `restore-client` 永远可用。
+**默认关闭**：`index.mjs` 只在 `options.clientRefresh === true` 或 `MAGPIE_TRAE_INTL_CLIENT_REFRESH=1` 时调用；CLI `restore-client` 永远可用。**热刷新不采用 evergreen 或严格模式**：`MAIN_SHA256_TABLE` 继续只按版本 + 整文件哈希精确门控（仅 `3.6.20`），evergreen 不授予 `main.js` 补丁权限，3.6.38 / 3.6.46 永远拒绝。
 
 ---
 
@@ -844,14 +896,18 @@ magpie-trae-intl <command> [--port <n>]
 | --- | --- | --- | --- |
 | `status`（默认） | `GET http://127.0.0.1:<port>/health`，2 s 超时，校验 `name === 'magpie-trae-intl'` | 完整 health JSON | 0 / 1（桥不在线） |
 | `models` | `GET /v1/models`，带 `Bearer <LOCAL_TOKEN>` | `data` 数组 | 0 / 1 |
-| `sync` | 调 `syncModels()` 一次 | 白名单化后的 `SyncResult` | 0 / 1 |
+| `sync` | 调 `syncModels()` 一次 | 白名单化后的 `SyncResult`（失败只打印 `{error: code}`，**不写** `sync-status.json`；后台 `startModelSync` 失败才写 `pending`） | 0 / 1 |
 | `doctor` | 只读报告：产品版本、安装来源、区域、origin 主机名、session 布尔值、profile 可用性、credential mode、目录策略、补丁状态、status 文件摘要 | 见下 | 0 / 1 |
 | `setup` | 打印人类安装指引 | 文本 | 0 |
 | `serve` | 前台 `createBridge` + `listen` | `listening on 127.0.0.1:<port>`；SIGINT/SIGTERM 关闭 | 0 / 1 |
 | `restore-client` | `restoreClient()` | 结果 JSON | 0 / 1 |
 | 其他 / `--help` | 用法 | stdout/stderr | 0 / 1 |
 
-`doctor` 的允许输出：`appVersion`、`providerCode`、`region`、主机名、`session: {signedIn, expiresAtPassed, deviceKeys: 1}`、`credential: {mode, profileAvailable, buildAllowed}`、`catalog: 'batch'`、`clientRefresh: 'off|installed|unsupported'`、`sync: {state, models, revision}`。
+`doctor` 的允许输出：`appVersion`、`providerCode`、`region`、主机名、`session: {signedIn, expiresAtPassed, deviceKeys: 1}`、`credential: {mode, profileAvailable, buildAllowed, profileTrust, layout, strictBuildGuard, profileCode}`、`catalog: 'batch'`、`clientRefresh: 'off|installed|unsupported'`、`sync: {state, models, revision}`。
+
+- `credential.buildAllowed = Object.hasOwn(VERIFIED_BUILDS, appVersion)`（精确白名单成员语义，不因 evergreen 变为 true）。
+- `credential.profileTrust`：`verified` / `cached` / `evergreen` / `cryptographically_verified` / `null`（不可用）。同一进程内 verify 升级后，`readNativeCredentialProfile` 的内存缓存命中可返回 `cryptographically_verified`；`empty_catalog_provisional` 只属于 `verifyCredentialProfileAgainstCatalog` 的返回结果，不会出现在 `profileTrust` 中。`layout`：`dual-dll` / `harness-only` / `null`；`strictBuildGuard`：布尔（来自 `ENV.strictBuildGuard === '1'`，并显式传给 profile 读取）；`profileCode`：不可用时的白名单机器码（如 `trae_credential_version_unsupported`），可用时为 `null`。
+- `doctor` 显式传 `appDir`/`cacheFile`（`paths.verifiedBuilds`）/`strictBuildGuard`；不输出密钥、AAD 或安装绝对路径。
 禁止输出：token、userId、deviceId、`gatewayKey`、`ak`/`sk`、完整 `storage.json` 内容、安装绝对路径（只给来源枚举）。
 
 ---
@@ -915,8 +971,8 @@ node restore.mjs [port]
 
 ### 15.3 `sync-status.json`
 
-成功：`{state:'synced'|'disconnected', models:number, warnings:[{model,code}], revision:'64hex', updatedAt:string, origin:string}`。
-失败：`{state:'pending', code:string, updatedAt:string}`（覆盖旧文件，故意丢失 revision）。
+成功：`{state:'synced'|'disconnected', models:number, warnings:[{model,code}], revision:'64hex', updatedAt:string, origin:string, trust?:'verified'|'cached'|'cryptographically_verified'|'empty_catalog_provisional'}`。`trust` 仅在实际验证 native 凭据时出现（自定义 `credentialFactory` / `plaintext` / 断开不带），实际只产生这 4 个值；`/health` 读出清洗与 CLI sanitizer 接受完整 `CREDENTIAL_TRUST` 枚举（含 `evergreen`）作为旧/外部状态文件的宽容白名单。
+失败：`{state:'pending', code:string, updatedAt:string}`（覆盖旧文件，故意丢失 revision；由后台 `startModelSync` 写入；前台 `cli.mjs sync` 失败不改本文件）。
 读不到/损坏 → 桥按 `{state:'pending', code:'sync_status_unavailable'}` 处理。
 
 ### 15.4 `local-credential.json`
@@ -925,7 +981,7 @@ node restore.mjs [port]
 { "version": 1, "mode": "native", "profile": "trae-intl-<version>:<harness sha256>", "ak": "<base64 envelope>" }
 ```
 
-`profile` 的 `<version>` 可为 `3.6.20` 或 `3.6.38`；两种布局的 id 都使用 `harness.dll` 的 SHA-256（harness-only 不依赖 `ai_agent.dll`）。复用以当前 profile 能否把 `ak` 解密回 `LOCAL_TOKEN` 为准，不要求记录的 `profile` 等于当前 profile id；兼容构建升级时保留同一 `ak`，不重新编码。`plaintext` 模式不写该文件。
+`profile` 的 `<version>` 可为 `3.6.20` 或 `3.6.46 / 3.6.38`；两种布局的 id 都使用 `harness.dll` 的 SHA-256（harness-only 不依赖 `ai_agent.dll`）。复用以当前 profile 能否把 `ak` 解密回 `LOCAL_TOKEN` 为准，不要求记录的 `profile` 等于当前 profile id；兼容构建升级时保留同一 `ak`，不重新编码。`plaintext` 模式不写该文件。
 
 ### 15.5 `client-refresh-status.json`
 
@@ -947,6 +1003,43 @@ node restore.mjs [port]
 { "pid": 12345, "key": "<uuid>" }
 ```
 
+### 15.8 `verified-builds.json`
+
+公开构建指纹缓存（`BUILD_CACHE_VERSION = 1`），位于 `<configDir>/verified-builds.json`：
+
+```json
+{
+  "version": 1,
+  "builds": {
+    "win32:x64:3.6.99:harness-only": {
+      "version": "3.6.99",
+      "platform": "win32",
+      "arch": "x64",
+      "layout": "harness-only",
+      "harness": "<64 hex>",
+      "aiAgent": null,
+      "aadSha256": "<64 hex>",
+      "verifiedAt": "<ISO>"
+    },
+    "win32:x64:3.6.99:dual-dll": {
+      "version": "3.6.99",
+      "platform": "win32",
+      "arch": "x64",
+      "layout": "dual-dll",
+      "harness": "<64 hex>",
+      "aiAgent": "<64 hex>",
+      "aadSha256": "<64 hex>",
+      "verifiedAt": "<ISO>"
+    }
+  }
+}
+```
+
+- 键：`win32:<arch>:<version>:<layout>`；`arch` 为 `process.arch`。
+- 条目字段固定为 `version, platform, arch, layout, harness, aiAgent, aadSha256, verifiedAt`：`harness` 为 `harness.dll` 整文件摘要，`aiAgent` 在 dual-dll 为 `ai_agent.dll` 整文件摘要、在 harness-only 恒为 `null`，`aadSha256` 为 10 字节 AAD 的 SHA-256（两种布局都存）。
+- **匹配规则**：读取时要求 schema `version === 1` 且 `builds` 为对象；目标键存在；上述字段逐一严格全等（含 `aiAgent===null` 语义、`verifiedAt` 非空字符串）。任一不符、文件损坏或未知版本即视为未缓存 → `trust='evergreen'`, `verified=false`。
+- **不含** key/salt/AAD 明文/token/ak/路径；仅由 `verifyCredentialProfileAgainstCatalog` 在 `matched > 0` 后写入（或由 `recordVerifiedBuild` 显式写入）；原子写 `0700`/`0600`。
+
 ---
 
 ## 16. 错误码总表
@@ -957,9 +1050,9 @@ node restore.mjs [port]
 | `trae_home_unavailable` / `trae_home_invalid` | paths | 无 home / home 非绝对 |
 | `trae_platform_unsupported` | paths | 非 win32 |
 | `trae_installation_unavailable` | paths / credential | 找不到安装或 DLL |
-| `trae_product_unreadable` / `trae_product_not_international` | paths | product.json 坏 / providerCode 非 i18n |
+| `trae_product_unreadable` / `trae_product_not_international` | paths | product.json 坏 / `providerCode` 非 `i18n` / `packageType` 非 `TRAE_I18N` / `applicationName` 存在且非 `trae` |
 | `trae_session_unreadable` / `trae_not_signed_in` / `trae_sign_in_expired` / `trae_device_unavailable` / `trae_codec_unsupported` / `trae_session_invalid` | session | 见 §3 |
-| `trae_credential_version_unsupported` / `_build_unsupported` / `_profile_unknown` / `_input_invalid` / `_invalid` / `_cache_unreadable` / `_self_check_failed` / `_unavailable` / `_mode_invalid` | credential | 见 §4 |
+| `trae_credential_version_unsupported` / `_build_unsupported` / `_profile_unknown` / `_key_unverified` / `_empty_catalog_unverified` / `_input_invalid` / `_invalid` / `_cache_unreadable` / `_self_check_failed` / `_unavailable` / `_mode_invalid` | credential | 见 §4：`_version_unsupported`（不在白名单且 strict 或不匹配 3.6.x evergreen 形状）、`_build_unsupported`（白名单命中但哈希/AAD 不符，永不回退）、`_profile_unknown`（结构/候选冲突/零候选）、`_key_unverified`（目录 ak 全部无法解密/不满足 requirePlaintext）、`_empty_catalog_unverified`（无可用 ak 且不允许 provisional 或非 dual-dll）、`_self_check_failed`（evergreen 往返自检或 localCredential 自检失败） |
 | `trae_origin_unavailable` / `trae_origin_invalid` | api | 见 §5.6 |
 | `unsupported_trae_operation` | api | 方法不在白名单 |
 | `trae_api_<code|status>` | api | 业务码非 0 / HTTP 非 2xx |
@@ -994,7 +1087,9 @@ node restore.mjs [port]
 | `ensureConfigDir()` | `src/paths.mjs` | ✅（可选参数） |
 | `readSession({storageFile?, product?, codec?})` | `src/session.mjs` | ✅ |
 | `buildHeaders(session, product)` | `src/session.mjs` | ✅ |
-| `readNativeCredentialProfile({appDir})` | `src/credential.mjs` | ✅ |
+| `readNativeCredentialProfile({appDir?, local?, builds?, env?, strictBuildGuard?, cacheFile?})` | `src/credential.mjs` | ✅ |
+| `verifyCredentialProfileAgainstCatalog(profile, entries, {allowEmpty?, cacheFile?, requirePlaintext?})` | `src/credential.mjs` | ✅ |
+| `recordVerifiedBuild(cacheFile, profile)` | `src/credential.mjs` | ✅ |
 | `encodeCredential(value, profile, nonce?)` | `src/credential.mjs` | ✅ |
 | `decodeCredential(value, profile)` | `src/credential.mjs` | ✅ |
 | `localCredential(file, {profile?, mode?})` | `src/credential.mjs` | ✅ |
@@ -1012,7 +1107,7 @@ node restore.mjs [port]
 | `DEFAULT_PORT` / `LOCAL_TOKEN` | `src/bridge.mjs` | ✅（re-export） |
 | `installClientRefresh(options?)` | `src/client-refresh.mjs` | ✅ |
 | `restoreClient(options?)` | `src/client-refresh.mjs` | ✅ |
-| `MAIN_SHA256` 允许表 | `src/client-refresh.mjs` | ✅（热刷新允许表，当前仅含 `3.6.20`，明确不含 `3.6.38`） |
+| `MAIN_SHA256` 允许表 | `src/client-refresh.mjs` | ✅（热刷新允许表，当前仅含 `3.6.20`，明确不含 `3.6.46 / 3.6.38`） |
 | `startNotifier(options?)` | `src/refresh-notifier.cjs` | ✅（+ `CHANNEL`） |
 | `agent` + `connect({gateway, models})` | `trae.agent.js` | ✅ |
 | `default async plugin(input, options)` | `index.mjs` | ✅（仅 default） |

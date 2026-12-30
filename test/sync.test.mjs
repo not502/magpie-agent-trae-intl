@@ -5,8 +5,15 @@ import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { syncModels, startModelSync, modelRequest } from '../src/sync.mjs';
-import { DEFAULT_PORT, ENV, MODEL_DEFAULTS, PROVIDER, REASONING_PARAMETER } from '../src/constants.mjs';
+import { TraeAPI } from '../src/api.mjs';
+import {
+  decodeCredential,
+  encodeCredential,
+  localCredential,
+} from '../src/credential.mjs';
+import { DEFAULT_PORT, ENV, LOCAL_TOKEN, MODEL_DEFAULTS, PROVIDER, REASONING_PARAMETER } from '../src/constants.mjs';
 import { createTempDir, exists, readJson, writeJson } from './helpers/temp.mjs';
 import { FakeTraeAPI, remoteEntry } from './helpers/fake-trae-api.mjs';
 
@@ -62,6 +69,7 @@ function fixture(t, options = {}) {
     credential: path.join(dir, 'local-credential.json'),
     lock: path.join(dir, 'model-sync.lock'),
     status: path.join(dir, 'sync-status.json'),
+    verifiedBuilds: path.join(dir, 'verified-builds.json'),
   };
   if (options.control !== false) writeJson(paths.control, controlDoc(options.models ?? []));
   if (Object.hasOwn(options, 'state')) writeJson(paths.state, options.state);
@@ -648,4 +656,614 @@ test('modelRequest builds the documented 11-field body', () => {
       (error) => error.code === 'trae_model_invalid',
     );
   }
+});
+
+const TRUST_CACHE_VERSION = 1;
+
+/** Synthetic evergreen profile (no real DLL or key material). */
+function evergreenProfile(overrides = {}) {
+  const key = Buffer.alloc(32, 0x11);
+  const aad = Buffer.from('0123456789', 'ascii');
+  return Object.freeze({
+    id: 'trae-intl-3.6.99:test-only-harness',
+    identity: 'test-only-identity',
+    version: '3.6.99',
+    key,
+    aad,
+    layout: 'dual-dll',
+    platform: 'win32',
+    arch: process.arch,
+    harnessSha256: 'a'.repeat(64),
+    aiAgentSha256: 'b'.repeat(64),
+    aadSha256: createHash('sha256').update(aad).digest('hex'),
+    trust: 'evergreen',
+    verified: false,
+    ...overrides,
+  });
+}
+
+/** Encode normalized catalog entries into a batch_get_detail_param payload. */
+function batchPayload(entries) {
+  return {
+    function_configs: entries.map((entry) => {
+      const hyper = entry.detail?.model_hyper_params ?? {};
+      return {
+        function: 'chat',
+        config_name: entry.name,
+        config_info_list: [{
+          config_name: entry.name,
+          display_config: {
+            display_name: entry.name,
+            multimodal: Boolean(entry.detail?.multimodal),
+          },
+          model_detail_list: [{
+            model_name: entry.model,
+            provider: entry.provider,
+            custom_config: {
+              custom_model_id: Number(entry.id),
+              ak: entry.ak,
+              base_url: entry.baseURL,
+              status: entry.status !== false,
+              auth_type: entry.authType ?? 0,
+              ...(hyper.thinking_enable !== undefined ? { thinking_enable: hyper.thinking_enable } : {}),
+              ...(hyper.reasoning_param !== undefined ? { reasoning_param: hyper.reasoning_param } : {}),
+            },
+            max_tokens: hyper.max_tokens,
+            prompt_max_tokens: hyper.prompt_max_tokens,
+            max_turn: entry.detail?.max_turn,
+          }],
+        }],
+      };
+    }),
+  };
+}
+
+/**
+ * Real TraeAPI wired to an in-memory fetch-compatible transport. Sync passes
+ * its own `encodeEmptySecret` through `apiFactory({encodeEmptySecret})`; this
+ * harness wraps it to count invocations.
+ */
+function realApiHarness() {
+  const requests = [];
+  const remote = [];
+  let nextId = 700;
+  let encodeCalls = 0;
+  const session = {
+    account: ACCOUNT,
+    token: 'test-only-token',
+    userId: 'test-only-user',
+    deviceId: 'test-only-device',
+    region: 'US',
+    aiRegion: 'US',
+    authHost: '',
+    expiresAt: '2099-01-01T00:00:00.000Z',
+    storageFile: '',
+    productVersion: '3.6.99',
+  };
+  const product = {
+    appVersion: '3.6.99',
+    agentAppId: 'test-only-app-id',
+    ideVersionCode: '20260212',
+  };
+  const parser = new TraeAPI(session, {
+    product,
+    origin: ORIGIN,
+    request: async () => {
+      throw new Error('unexpected parse-only request');
+    },
+  });
+  const normalize = (rawEntries) => parser.parseBatch(batchPayload(rawEntries));
+
+  const applyUpdate = (entry, body) => {
+    if (body.ak !== undefined) entry.ak = body.ak;
+    if (body.provider !== undefined) entry.provider = body.provider;
+    if (body.model_name !== undefined) entry.model = body.model_name;
+    if (body.display_name !== undefined) entry.name = body.display_name;
+    if (body.status !== undefined) entry.status = body.status;
+    if (body.base_url !== undefined) entry.baseURL = body.base_url;
+    if (body.auth_type !== undefined) entry.authType = body.auth_type;
+    if (body.config_detail !== undefined) entry.detail = structuredClone(body.config_detail);
+  };
+
+  const request = async (url, init) => {
+    const body = JSON.parse(init.body);
+    requests.push({ url, body });
+    if (url.endsWith('/batch_get_detail_param')) {
+      return { ok: true, status: 200, json: async () => batchPayload(remote) };
+    }
+    if (url.endsWith('/add_custom_model')) {
+      remote.push(normalize([{
+        id: String(nextId++),
+        model: body.model_name,
+        provider: body.provider,
+        name: body.display_name,
+        ak: body.ak,
+        baseURL: body.base_url,
+        status: true,
+        authType: body.auth_type,
+        detail: body.config_detail,
+      }])[0]);
+      return { ok: true, status: 200, json: async () => ({ code: 0 }) };
+    }
+    if (url.endsWith('/update_custom_model')) {
+      if (body.action === 'delete') {
+        const index = remote.findIndex((entry) => entry.id === String(body.id));
+        if (index >= 0) remote.splice(index, 1);
+      } else {
+        const entry = remote.find((candidate) => candidate.id === String(body.id));
+        if (entry) applyUpdate(entry, body);
+      }
+      return { ok: true, status: 200, json: async () => ({ code: 0 }) };
+    }
+    throw new Error(`unexpected request ${url}`);
+  };
+
+  return {
+    requests,
+    remote,
+    normalize,
+    get encodeCalls() {
+      return encodeCalls;
+    },
+    apiFactory: async ({ encodeEmptySecret }) => new TraeAPI(session, {
+      product,
+      origin: ORIGIN,
+      request,
+      encodeEmptySecret: (...args) => {
+        encodeCalls += 1;
+        return encodeEmptySecret(...args);
+      },
+    }),
+  };
+}
+
+test('sync proves an evergreen profile against a catalog ak and writes the public cache', async (t) => {
+  const profile = evergreenProfile();
+  const provingEntry = remoteEntry({
+    id: '55',
+    model: 'other-model',
+    name: 'Other Model',
+    ak: encodeCredential('test-only-user-key', profile),
+    baseURL: 'https://example.test/v1/chat/completions',
+  });
+  const f = fixture(t, { models: [MODEL_A], remote: [provingEntry] });
+  const result = await f.run({
+    credentialFactory: undefined,
+    profileFactory: () => profile,
+    apiFactory: async () => f.api,
+  });
+
+  assert.equal(result.state, 'synced');
+  assert.equal(result.trust, 'cryptographically_verified');
+  assert.equal(f.api.count('add_custom_model'), 1);
+  const add = f.api.lastCall('add_custom_model').body;
+  assert.equal(decodeCredential(add.ak, profile), LOCAL_TOKEN);
+  assert.equal(exists(f.paths.credential), true);
+  assert.equal(exists(f.paths.verifiedBuilds), true);
+  const cache = readJson(f.paths.verifiedBuilds);
+  const key = `win32:${process.arch}:3.6.99:dual-dll`;
+  assert.equal(cache.version, TRUST_CACHE_VERSION);
+  assert.equal(cache.builds[key].harness, profile.harnessSha256);
+  assert.equal(cache.builds[key].aiAgent, profile.aiAgentSha256);
+  assert.equal(cache.builds[key].aadSha256, profile.aadSha256);
+  assert.deepEqual(Object.keys(cache.builds[key]).sort(), [
+    'aadSha256', 'aiAgent', 'arch', 'harness', 'layout', 'platform', 'verifiedAt', 'version',
+  ]);
+  const status = readJson(f.paths.status);
+  assert.equal(status.trust, 'cryptographically_verified');
+  assert.equal(status.revision, result.revision);
+});
+
+test('catalog verification failure leaves cloud calls and journal untouched', async (t) => {
+  const profile = evergreenProfile();
+  const foreign = remoteEntry({
+    id: '55',
+    model: 'other-model',
+    name: 'Other Model',
+    ak: 'test-only-foreign-ak',
+    baseURL: 'https://example.test/v1/chat/completions',
+  });
+
+  const fresh = fixture(t, { models: [MODEL_A], remote: [foreign] });
+  await assert.rejects(
+    fresh.run({
+      credentialFactory: undefined,
+      profileFactory: () => profile,
+      apiFactory: async () => fresh.api,
+    }),
+    (error) => error.code === 'trae_credential_key_unverified',
+  );
+  assert.deepEqual(fresh.api.calls.map((call) => call.method), ['list']);
+  assert.equal(fresh.api.count('add_custom_model'), 0);
+  assert.equal(fresh.api.count('update_custom_model'), 0);
+  assert.equal(exists(fresh.paths.state), false);
+  assert.equal(exists(fresh.paths.status), false);
+  assert.equal(exists(fresh.paths.verifiedBuilds), false);
+  assert.equal(exists(fresh.paths.credential), false);
+
+  const existing = fixture(t, {
+    models: [MODEL_A],
+    remote: [foreign],
+    state: { version: 2, account: ACCOUNT, entries: {}, pending: null },
+  });
+  const before = fs.readFileSync(existing.paths.state, 'utf8');
+  await assert.rejects(
+    existing.run({
+      credentialFactory: undefined,
+      profileFactory: () => profile,
+      apiFactory: async () => existing.api,
+    }),
+    (error) => error.code === 'trae_credential_key_unverified',
+  );
+  assert.equal(fs.readFileSync(existing.paths.state, 'utf8'), before);
+  assert.equal(exists(existing.paths.status), false);
+  assert.equal(existing.api.count('add_custom_model'), 0);
+  assert.equal(existing.api.count('update_custom_model'), 0);
+});
+
+test('empty catalog rejects by default; dual-dll provisional upgrades on first add', async (t) => {
+  const profile = evergreenProfile();
+
+  const rejected = fixture(t, { models: [MODEL_A], remote: [] });
+  await assert.rejects(
+    rejected.run({
+      credentialFactory: undefined,
+      profileFactory: () => profile,
+      apiFactory: async () => rejected.api,
+    }),
+    (error) => error.code === 'trae_credential_empty_catalog_unverified',
+  );
+  assert.deepEqual(rejected.api.calls.map((call) => call.method), ['list']);
+  assert.equal(exists(rejected.paths.state), false);
+  assert.equal(exists(rejected.paths.verifiedBuilds), false);
+
+  const provisional = fixture(t, { models: [MODEL_A], remote: [] });
+  const result = await provisional.run({
+    credentialFactory: undefined,
+    profileFactory: () => profile,
+    apiFactory: async () => provisional.api,
+    allowUnverifiedEmptyCatalog: true,
+  });
+  assert.equal(result.state, 'synced');
+  assert.equal(result.trust, 'cryptographically_verified');
+  assert.equal(provisional.api.count('add_custom_model'), 1);
+  assert.equal(
+    decodeCredential(provisional.api.lastCall('add_custom_model').body.ak, profile),
+    LOCAL_TOKEN,
+  );
+  assert.equal(exists(provisional.paths.verifiedBuilds), true);
+  assert.equal(readJson(provisional.paths.status).trust, 'cryptographically_verified');
+
+  const emptyDesired = fixture(t, { models: [], remote: [] });
+  const emptyResult = await emptyDesired.run({
+    credentialFactory: undefined,
+    profileFactory: () => profile,
+    apiFactory: async () => emptyDesired.api,
+    allowUnverifiedEmptyCatalog: true,
+  });
+  assert.equal(emptyResult.state, 'synced');
+  assert.equal(emptyResult.trust, 'empty_catalog_provisional');
+  assert.equal(readJson(emptyDesired.paths.status).trust, 'empty_catalog_provisional');
+  assert.equal(exists(emptyDesired.paths.verifiedBuilds), false);
+
+  const previous = process.env[ENV.allowUnverifiedEmptyCatalog];
+  t.after(() => {
+    if (previous === undefined) delete process.env[ENV.allowUnverifiedEmptyCatalog];
+    else process.env[ENV.allowUnverifiedEmptyCatalog] = previous;
+  });
+  process.env[ENV.allowUnverifiedEmptyCatalog] = '1';
+  const envDesired = fixture(t, { models: [], remote: [] });
+  const envResult = await envDesired.run({
+    credentialFactory: undefined,
+    profileFactory: () => profile,
+    apiFactory: async () => envDesired.api,
+  });
+  assert.equal(envResult.trust, 'empty_catalog_provisional');
+
+  const harnessProfile = evergreenProfile({ layout: 'harness-only', aiAgentSha256: null });
+  const harnessOnly = fixture(t, { models: [], remote: [] });
+  await assert.rejects(
+    harnessOnly.run({
+      credentialFactory: undefined,
+      profileFactory: () => harnessProfile,
+      apiFactory: async () => harnessOnly.api,
+      allowUnverifiedEmptyCatalog: true,
+    }),
+    (error) => error.code === 'trae_credential_empty_catalog_unverified',
+  );
+  assert.equal(exists(harnessOnly.paths.state), false);
+});
+
+test('disconnected passes never resolve a credential profile', async (t) => {
+  const remote = remoteEntry({ id: '66', name: 'Model A · Magpie' });
+  const f = fixture(t, {
+    control: false,
+    models: [],
+    remote: [remote],
+    state: {
+      version: 2,
+      account: ACCOUNT,
+      entries: { 'model-a': { id: '66', created: true, credentialFormat: 2 } },
+      pending: null,
+    },
+  });
+  let profileCalls = 0;
+  const result = await f.run({
+    credentialFactory: undefined,
+    profileFactory: () => {
+      profileCalls += 1;
+      throw Object.assign(new Error('trae_credential_version_unsupported'), {
+        code: 'trae_credential_version_unsupported',
+      });
+    },
+    apiFactory: async () => f.api,
+  });
+
+  assert.equal(result.state, 'disconnected');
+  assert.equal(Object.hasOwn(result, 'trust'), false);
+  assert.equal(profileCalls, 0);
+  assert.equal(f.api.count('update_custom_model'), 1);
+  assert.deepEqual(f.api.lastCall('update_custom_model').body, { action: 'delete', id: 66 });
+  assert.deepEqual(readJson(f.paths.state).entries, {});
+});
+
+test('production wiring: disconnected pending update omits empty sk and never resolves a profile', async (t) => {
+  const harness = realApiHarness();
+  const before = harness.normalize([{
+    id: '88',
+    model: 'model-a',
+    provider: PROVIDER,
+    name: 'Before Name',
+    ak: 'test-only-before-ak',
+    baseURL: ENDPOINT,
+    status: true,
+    authType: 0,
+    detail: { multimodal: false, model_hyper_params: { thinking_enable: 0 }, max_turn: 500 },
+  }])[0];
+  harness.remote.push(structuredClone(before));
+
+  const desired = modelRequest(MODEL_A, ENDPOINT, 'test-only-new-ak');
+  const body = {
+    action: 'update',
+    id: '88',
+    ak: desired.ak,
+    provider: desired.provider,
+    model_name: desired.model_name,
+    status: true,
+    auth_type: 0,
+    region: '',
+    sk: '',
+    base_url: desired.base_url,
+    custom_model_type: '',
+    config_detail: desired.config_detail,
+    display_name: desired.display_name,
+  };
+  const f = fixture(t, {
+    control: false,
+    models: [],
+    state: {
+      version: 2,
+      account: ACCOUNT,
+      entries: { 'model-a': { id: '88', created: true, last: 'stale', credentialFormat: 2 } },
+      pending: {
+        kind: 'update',
+        model: 'model-a',
+        before: structuredClone(before),
+        body,
+        credentialFormat: 2,
+      },
+    },
+  });
+  let profileCalls = 0;
+  const result = await f.run({
+    credentialFactory: undefined,
+    profileFactory: () => {
+      profileCalls += 1;
+      throw Object.assign(new Error('trae_credential_version_unsupported'), {
+        code: 'trae_credential_version_unsupported',
+      });
+    },
+    apiFactory: harness.apiFactory,
+  });
+
+  assert.equal(result.state, 'disconnected');
+  assert.equal(profileCalls, 0);
+  assert.equal(harness.encodeCalls, 0);
+  const updates = harness.requests.filter((entry) => entry.url.endsWith('/update_custom_model'));
+  assert.equal(updates.length, 2);
+  assert.equal(updates[0].body.action, 'update');
+  assert.equal(Object.hasOwn(updates[0].body, 'sk'), false);
+  assert.equal(updates[0].body.display_name, desired.display_name);
+  assert.equal(updates[1].body.action, 'delete');
+  assert.equal(Object.hasOwn(updates[1].body, 'sk'), false);
+  assert.equal(harness.remote.length, 0);
+  const journal = readJson(f.paths.state);
+  assert.deepEqual(journal.entries, {});
+  assert.equal(journal.pending, null);
+  assert.equal(readJson(f.paths.status).state, 'disconnected');
+});
+
+test('production wiring: disconnected release-restore pending update never encodes', async (t) => {
+  const harness = realApiHarness();
+  const current = harness.normalize([{
+    id: '90',
+    model: 'model-a',
+    provider: PROVIDER,
+    name: 'Model A · Magpie',
+    ak: 'test-only-magpie-ak',
+    baseURL: ENDPOINT,
+    status: true,
+    authType: 0,
+    detail: modelRequest(MODEL_A, ENDPOINT, 'test-only-magpie-ak').config_detail,
+  }])[0];
+  const original = harness.normalize([{
+    id: '90',
+    model: 'model-a',
+    provider: PROVIDER,
+    name: 'Original Name',
+    ak: 'test-only-original-ak',
+    baseURL: ENDPOINT,
+    status: true,
+    authType: 0,
+    detail: { multimodal: false, model_hyper_params: { thinking_enable: 0 }, max_turn: 500 },
+  }])[0];
+  harness.remote.push(structuredClone(current));
+
+  const restoreBody = {
+    action: 'update',
+    id: 90,
+    ak: original.ak,
+    provider: original.provider,
+    model_name: original.model,
+    status: original.status,
+    auth_type: original.authType ?? 0,
+    region: '',
+    base_url: original.baseURL,
+    custom_model_type: '',
+    config_detail: original.detail,
+    display_name: original.name,
+  };
+  const f = fixture(t, {
+    control: false,
+    models: [],
+    state: {
+      version: 2,
+      account: ACCOUNT,
+      entries: { 'model-a': { id: '90', created: false, before: structuredClone(original), last: 'stale' } },
+      pending: {
+        kind: 'update',
+        model: 'model-a',
+        before: structuredClone(current),
+        body: restoreBody,
+        release: true,
+      },
+    },
+  });
+  let profileCalls = 0;
+  const result = await f.run({
+    credentialFactory: undefined,
+    profileFactory: () => {
+      profileCalls += 1;
+      throw Object.assign(new Error('trae_credential_version_unsupported'), {
+        code: 'trae_credential_version_unsupported',
+      });
+    },
+    apiFactory: harness.apiFactory,
+  });
+
+  assert.equal(result.state, 'disconnected');
+  assert.equal(profileCalls, 0);
+  assert.equal(harness.encodeCalls, 0);
+  const updates = harness.requests.filter((entry) => entry.url.endsWith('/update_custom_model'));
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].body.action, 'update');
+  assert.equal(Object.hasOwn(updates[0].body, 'sk'), false);
+  assert.equal(updates[0].body.display_name, 'Original Name');
+  assert.equal(harness.remote[0].name, 'Original Name');
+  assert.equal(harness.remote[0].ak, original.ak);
+  const journal = readJson(f.paths.state);
+  assert.deepEqual(journal.entries, {});
+  assert.equal(journal.pending, null);
+});
+
+test('production wiring: connected pending update replay still encodes the empty sk', async (t) => {
+  const profile = evergreenProfile({ trust: 'verified', verified: true });
+  const f = fixture(t, { models: [MODEL_A] });
+  const ak = localCredential(f.paths.credential, { profile, mode: 'native' });
+  const desired = modelRequest(MODEL_A, ENDPOINT, ak);
+  const harness = realApiHarness();
+  const current = harness.normalize([{
+    id: '88',
+    model: desired.model_name,
+    provider: desired.provider,
+    name: desired.display_name,
+    ak: desired.ak,
+    baseURL: desired.base_url,
+    status: true,
+    authType: 0,
+    detail: desired.config_detail,
+  }])[0];
+  harness.remote.push(structuredClone(current));
+
+  const body = {
+    action: 'update',
+    id: '88',
+    ak: desired.ak,
+    provider: desired.provider,
+    model_name: desired.model_name,
+    status: true,
+    auth_type: 0,
+    region: '',
+    sk: '',
+    base_url: desired.base_url,
+    custom_model_type: '',
+    config_detail: desired.config_detail,
+    display_name: desired.display_name,
+  };
+  writeJson(f.paths.state, {
+    version: 2,
+    account: ACCOUNT,
+    entries: { 'model-a': { id: '88', created: true, last: 'stale', credentialFormat: 2 } },
+    pending: {
+      kind: 'update',
+      model: 'model-a',
+      before: structuredClone(current),
+      body,
+      credentialFormat: 2,
+    },
+  });
+
+  const result = await f.run({
+    credentialFactory: undefined,
+    profileFactory: () => profile,
+    apiFactory: harness.apiFactory,
+  });
+
+  assert.equal(result.state, 'synced');
+  assert.equal(result.trust, 'verified');
+  assert.equal(harness.encodeCalls, 1);
+  const updates = harness.requests.filter((entry) => entry.url.endsWith('/update_custom_model'));
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].body.action, 'update');
+  assert.equal(typeof updates[0].body.sk, 'string');
+  assert.notEqual(updates[0].body.sk, '');
+  assert.equal(decodeCredential(updates[0].body.sk, profile), '');
+  assert.equal(readJson(f.paths.state).pending, null);
+  assert.equal(readJson(f.paths.status).trust, 'verified');
+});
+
+test('sync forwards cached trust and skips verification for plaintext mode', async (t) => {
+  const cachedProfile = evergreenProfile({ trust: 'cached', verified: true });
+  const cachedFixture = fixture(t, { models: [], remote: [] });
+  const cachedResult = await cachedFixture.run({
+    credentialFactory: undefined,
+    profileFactory: () => cachedProfile,
+    apiFactory: async () => cachedFixture.api,
+  });
+  assert.equal(cachedResult.trust, 'cached');
+  assert.equal(readJson(cachedFixture.paths.status).trust, 'cached');
+  assert.equal(exists(cachedFixture.paths.verifiedBuilds), false);
+
+  const previous = process.env[ENV.credentialMode];
+  t.after(() => {
+    if (previous === undefined) delete process.env[ENV.credentialMode];
+    else process.env[ENV.credentialMode] = previous;
+  });
+  process.env[ENV.credentialMode] = 'plaintext';
+  const plain = fixture(t, { models: [MODEL_A], remote: [] });
+  let profileCalls = 0;
+  const plainResult = await plain.run({
+    credentialFactory: undefined,
+    profileFactory: () => {
+      profileCalls += 1;
+      throw Object.assign(new Error('trae_credential_unavailable'), { code: 'trae_credential_unavailable' });
+    },
+    apiFactory: async () => plain.api,
+  });
+  assert.equal(plainResult.state, 'synced');
+  assert.equal(Object.hasOwn(plainResult, 'trust'), false);
+  assert.equal(profileCalls, 0);
+  assert.equal(plain.api.count('add_custom_model'), 1);
+  assert.equal(plain.api.lastCall('add_custom_model').body.ak, LOCAL_TOKEN);
+  assert.equal(exists(plain.paths.verifiedBuilds), false);
 });

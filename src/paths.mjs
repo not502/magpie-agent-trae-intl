@@ -41,6 +41,7 @@ const UNINSTALL_ROOTS = Object.freeze([
  * @property {string} credential  local-credential.json encoded loopback marker.
  * @property {string} lock        model-sync.lock cross-process mutex.
  * @property {string} status      sync-status.json diagnostic revision.
+ * @property {string} verifiedBuilds verified-builds.json public build fingerprints.
  * @property {string} clientRefreshStatus client-refresh-status.json notifier receipts.
  * @property {string} clientBackups `client-backups/` per-version originals + manifest.
  * @property {string} notifier    Absolute path of the packaged refresh-notifier.cjs.
@@ -71,6 +72,7 @@ const UNINSTALL_ROOTS = Object.freeze([
  * @property {string} appVersion       e.g. "3.6.20" / "3.6.38" (never product.json `version`).
  * @property {string} vscodeVersion
  * @property {string} providerCode     Must be "i18n"; anything else is `trae_product_not_international`.
+ *   `applicationName`, when present, must be "trae" (case-insensitive).
  * @property {string} packageType      Expected "TRAE_I18N".
  * @property {string} quality
  * @property {string} dataFolderName   e.g. ".trae".
@@ -133,6 +135,7 @@ export function resolvePaths(env = process.env) {
     credential: path.join(configDir, 'local-credential.json'),
     lock: path.join(configDir, 'model-sync.lock'),
     status: path.join(configDir, 'sync-status.json'),
+    verifiedBuilds: path.join(configDir, 'verified-builds.json'),
     clientRefreshStatus: path.join(configDir, 'client-refresh-status.json'),
     clientBackups: path.join(configDir, 'client-backups'),
     notifier: path.join(PACKAGE_ROOT, 'src', 'refresh-notifier.cjs'),
@@ -428,6 +431,12 @@ export function readProduct(appDir) {
     throw failure('trae_product_unreadable');
   }
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw failure('trae_product_unreadable');
+  // International product identity: accept an omitted applicationName for
+  // legacy fixtures, but reject any present non-"trae" value (e.g. trae-cn).
+  if (data.applicationName !== undefined
+    && String(data.applicationName).toLowerCase() !== EXPECTED_APPLICATION_NAME) {
+    throw failure('trae_product_not_international');
+  }
   if (data.providerCode !== EXPECTED_PROVIDER_CODE) throw failure('trae_product_not_international');
   if (!nonEmptyString(data.appVersion)) throw failure('trae_product_unreadable');
   if (data.packageType !== undefined && data.packageType !== EXPECTED_PACKAGE_TYPE) {

@@ -13,8 +13,10 @@ import {
   encodeCredential,
   localCredential,
   readNativeCredentialProfile,
+  recordVerifiedBuild,
+  verifyCredentialProfileAgainstCatalog,
 } from '../src/credential.mjs';
-import { CRYPTO, ENV, LOCAL_TOKEN } from '../src/constants.mjs';
+import { BUILD_CACHE_VERSION, CREDENTIAL_TRUST, CRYPTO, ENV, LOCAL_TOKEN } from '../src/constants.mjs';
 import { createTempDir, exists, readJson, writeJson } from './helpers/temp.mjs';
 import {
   AI_AGENT_MARKER,
@@ -602,4 +604,753 @@ test('credentialMode reads and validates the environment', (t) => {
   assert.equal(credentialMode(), 'plaintext');
   process.env[ENV.credentialMode] = 'bogus';
   assert.throws(() => credentialMode(), throwsCode('trae_credential_mode_invalid'));
+});
+
+const EVERGREEN_VERSION = '3.6.99';
+let importSequence = 0;
+
+/** Import a fresh credential module instance (new in-memory cache). */
+async function freshCredentialModule() {
+  importSequence += 1;
+  const url = new URL('../src/credential.mjs', import.meta.url);
+  url.searchParams.set('fresh', `${Date.now()}-${importSequence}`);
+  return import(url.href);
+}
+
+/** Build the public cache descriptor for a derived profile. */
+function cacheDescriptor(profile) {
+  return {
+    version: profile.version,
+    layout: profile.layout,
+    arch: profile.arch,
+    harnessSha256: profile.harnessSha256,
+    aiAgentSha256: profile.aiAgentSha256,
+    aadSha256: profile.aadSha256,
+  };
+}
+
+test('derives evergreen harness-only and dual-dll profiles with self-check', (t) => {
+  const harnessOnly = fakeHarnessOnlyInstall(t, { version: EVERGREEN_VERSION });
+  const profileH = readNativeCredentialProfile({
+    appDir: harnessOnly.appDir,
+    builds: {},
+    cacheFile: null,
+    strictBuildGuard: false,
+  });
+  assert.equal(profileH.version, EVERGREEN_VERSION);
+  assert.equal(profileH.layout, 'harness-only');
+  assert.equal(profileH.platform, 'win32');
+  assert.equal(profileH.arch, process.arch);
+  assert.equal(profileH.trust, CREDENTIAL_TRUST.evergreen);
+  assert.equal(profileH.verified, false);
+  assert.equal(profileH.id, `trae-intl-${EVERGREEN_VERSION}:${sha256Hex(harnessOnly.harness)}`);
+  assert.equal(profileH.harnessSha256, sha256Hex(harnessOnly.harness));
+  assert.equal(profileH.aiAgentSha256, null);
+  assert.equal(profileH.aadSha256, sha256Hex(Buffer.from(AAD, 'ascii')));
+  assert.deepEqual(profileH.key, expectedKey());
+  assert.equal(profileH.aad.toString('ascii'), AAD);
+  assert.equal(Object.isFrozen(profileH), true);
+  assert.equal(decodeCredential(encodeCredential(LOCAL_TOKEN, profileH), profileH), LOCAL_TOKEN);
+  assert.equal(decodeCredential(encodeCredential('', profileH), profileH), '');
+  const harnessFile = path.join(harnessOnly.appDir, 'modules', 'ai-agent', 'harness.dll');
+  const harnessStat = fs.statSync(harnessFile);
+  assert.equal(profileH.identity, `${EVERGREEN_VERSION}|${harnessFile}:${harnessStat.size}:${harnessStat.mtimeMs}`);
+
+  const dual = fakeInstall(t, { version: EVERGREEN_VERSION });
+  const profileD = readNativeCredentialProfile({
+    appDir: dual.appDir,
+    builds: {},
+    cacheFile: null,
+    strictBuildGuard: false,
+  });
+  assert.equal(profileD.version, EVERGREEN_VERSION);
+  assert.equal(profileD.layout, 'dual-dll');
+  assert.equal(profileD.platform, 'win32');
+  assert.equal(profileD.arch, process.arch);
+  assert.equal(profileD.trust, CREDENTIAL_TRUST.evergreen);
+  assert.equal(profileD.verified, false);
+  assert.equal(profileD.harnessSha256, sha256Hex(dual.harness));
+  assert.equal(profileD.aiAgentSha256, sha256Hex(dual.aiAgent));
+  assert.equal(profileD.aadSha256, sha256Hex(Buffer.from(AAD, 'ascii')));
+  assert.deepEqual(profileD.key, expectedKey());
+  assert.equal(profileD.aad.toString('ascii'), AAD);
+  assert.equal(Object.isFrozen(profileD), true);
+  assert.equal(decodeCredential(encodeCredential(LOCAL_TOKEN, profileD), profileD), LOCAL_TOKEN);
+});
+
+test('rejects builds outside the evergreen 3.6.x shape', (t) => {
+  for (const version of ['3.6', '3.6.x', '3.6.99-beta', '3.7.0', '4.0.0', '3.5.99', '3.6.99.1']) {
+    const install = fakeHarnessOnlyInstall(t, { version });
+    assert.throws(
+      () => readNativeCredentialProfile({
+        appDir: install.appDir,
+        builds: {},
+        cacheFile: null,
+        strictBuildGuard: false,
+      }),
+      throwsCode('trae_credential_version_unsupported'),
+      version,
+    );
+  }
+});
+
+test('allowlist hash/AAD mismatches fail closed even with a matching disk cache', (t) => {
+  const cacheDir = createTempDir(t, 'verified-cache');
+  const cacheFile = path.join(cacheDir, 'verified-builds.json');
+
+  const harnessOnly = fakeHarnessOnlyInstall(t, { version: '3.6.38' });
+  const harnessDescriptor = {
+    version: '3.6.38',
+    layout: 'harness-only',
+    arch: process.arch,
+    harnessSha256: sha256Hex(harnessOnly.harness),
+    aiAgentSha256: null,
+    aadSha256: sha256Hex(Buffer.from(AAD, 'ascii')),
+  };
+  recordVerifiedBuild(cacheFile, harnessDescriptor);
+
+  assert.throws(
+    () => readNativeCredentialProfile({
+      appDir: harnessOnly.appDir,
+      cacheFile,
+      strictBuildGuard: false,
+      builds: {
+        '3.6.38': { ...harnessOnly.builds['3.6.38'], harness: '0'.repeat(64) },
+      },
+    }),
+    throwsCode('trae_credential_build_unsupported'),
+  );
+  assert.throws(
+    () => readNativeCredentialProfile({
+      appDir: harnessOnly.appDir,
+      cacheFile,
+      strictBuildGuard: false,
+      builds: {
+        '3.6.38': { ...harnessOnly.builds['3.6.38'], aadSha256: '0'.repeat(64) },
+      },
+    }),
+    throwsCode('trae_credential_build_unsupported'),
+  );
+
+  const dual = fakeInstall(t, { version: '3.6.20' });
+  const dualDescriptor = {
+    version: '3.6.20',
+    layout: 'dual-dll',
+    arch: process.arch,
+    harnessSha256: sha256Hex(dual.harness),
+    aiAgentSha256: sha256Hex(dual.aiAgent),
+    aadSha256: sha256Hex(Buffer.from(AAD, 'ascii')),
+  };
+  recordVerifiedBuild(cacheFile, dualDescriptor);
+  assert.throws(
+    () => readNativeCredentialProfile({
+      appDir: dual.appDir,
+      cacheFile,
+      strictBuildGuard: false,
+      builds: {
+        '3.6.20': { ...dual.builds['3.6.20'], aiAgent: '0'.repeat(64) },
+      },
+    }),
+    throwsCode('trae_credential_build_unsupported'),
+  );
+
+  // The allowlisted entry that does match reports trust=verified.
+  const allowed = readNativeCredentialProfile({
+    appDir: harnessOnly.appDir,
+    cacheFile,
+    strictBuildGuard: false,
+    builds: harnessOnly.builds,
+  });
+  assert.equal(allowed.trust, CREDENTIAL_TRUST.verified);
+  assert.equal(allowed.verified, true);
+  assert.equal(allowed.layout, 'harness-only');
+  assert.equal(allowed.aiAgentSha256, null);
+  assert.equal(allowed.aadSha256, sha256Hex(Buffer.from(AAD, 'ascii')));
+});
+
+test('strict build guard rejects unlisted builds before the disk cache is used', async (t) => {
+  const install = fakeHarnessOnlyInstall(t, { version: EVERGREEN_VERSION });
+  const cacheFile = path.join(createTempDir(t, 'verified-cache'), 'verified-builds.json');
+  const builds = {};
+  const profile = readNativeCredentialProfile({
+    appDir: install.appDir,
+    builds,
+    cacheFile,
+    strictBuildGuard: false,
+  });
+  assert.equal(profile.trust, CREDENTIAL_TRUST.evergreen);
+  recordVerifiedBuild(cacheFile, cacheDescriptor(profile));
+  // Sanity: a fresh module instance in non-strict mode sees the cache.
+  const fresh = await freshCredentialModule();
+  assert.equal(
+    fresh.readNativeCredentialProfile({ appDir: install.appDir, builds: {}, cacheFile, strictBuildGuard: false }).trust,
+    CREDENTIAL_TRUST.cached,
+  );
+
+  // Explicit option true rejects even though the cache matches exactly.
+  assert.throws(
+    () => readNativeCredentialProfile({
+      appDir: install.appDir,
+      builds,
+      cacheFile,
+      strictBuildGuard: true,
+    }),
+    throwsCode('trae_credential_version_unsupported'),
+  );
+
+  // Injected env default rejects, and an explicit false overrides it.
+  assert.throws(
+    () => readNativeCredentialProfile({
+      appDir: install.appDir,
+      builds,
+      cacheFile,
+      env: { HOME: install.dir, [ENV.strictBuildGuard]: '1' },
+    }),
+    throwsCode('trae_credential_version_unsupported'),
+  );
+  const override = readNativeCredentialProfile({
+    appDir: install.appDir,
+    builds,
+    cacheFile,
+    strictBuildGuard: false,
+    env: { HOME: install.dir, [ENV.strictBuildGuard]: '1' },
+  });
+  // Same-process cache returns the already-read evergreen profile; a fresh
+  // module would read the disk cache as 'cached'. Both must bypass strict only
+  // because of the explicit false override.
+  assert.equal(override.trust, CREDENTIAL_TRUST.evergreen);
+
+  // Ambient process.env default also applies when no explicit option is given.
+  const previous = process.env[ENV.strictBuildGuard];
+  t.after(() => {
+    if (previous === undefined) delete process.env[ENV.strictBuildGuard];
+    else process.env[ENV.strictBuildGuard] = previous;
+  });
+  process.env[ENV.strictBuildGuard] = '1';
+  assert.throws(
+    () => readNativeCredentialProfile({ appDir: install.appDir, builds, cacheFile }),
+    throwsCode('trae_credential_version_unsupported'),
+  );
+  process.env[ENV.strictBuildGuard] = '0';
+  assert.equal(
+    readNativeCredentialProfile({ appDir: install.appDir, builds, cacheFile }).trust,
+    CREDENTIAL_TRUST.evergreen,
+  );
+  const freshStrictOff = await freshCredentialModule();
+  assert.equal(
+    freshStrictOff.readNativeCredentialProfile({
+      appDir: install.appDir,
+      builds: {},
+      cacheFile,
+      strictBuildGuard: false,
+    }).trust,
+    CREDENTIAL_TRUST.cached,
+  );
+});
+
+test('module cache key separates strict, cacheFile and builds identity', (t) => {
+  const install = fakeHarnessOnlyInstall(t, { version: EVERGREEN_VERSION });
+  const cacheDir = createTempDir(t, 'verified-cache');
+  const cacheFile = path.join(cacheDir, 'verified-builds.json');
+  const builds = {};
+  const uncached = readNativeCredentialProfile({
+    appDir: install.appDir,
+    builds,
+    cacheFile: null,
+    strictBuildGuard: false,
+  });
+  assert.equal(uncached.trust, CREDENTIAL_TRUST.evergreen);
+  // Same inputs reuse the in-memory profile object.
+  assert.equal(
+    readNativeCredentialProfile({ appDir: install.appDir, builds, cacheFile: null, strictBuildGuard: false }),
+    uncached,
+  );
+
+  // A different cacheFile uses a different cache key and reads the disk cache.
+  recordVerifiedBuild(cacheFile, cacheDescriptor(uncached));
+  const cached = readNativeCredentialProfile({
+    appDir: install.appDir,
+    builds,
+    cacheFile,
+    strictBuildGuard: false,
+  });
+  assert.equal(cached.trust, CREDENTIAL_TRUST.cached);
+  assert.notEqual(cached, uncached);
+
+  // A different builds table object (same contents) must not share the cache.
+  const otherBuilds = {};
+  const otherProfile = readNativeCredentialProfile({
+    appDir: install.appDir,
+    builds: otherBuilds,
+    cacheFile: null,
+    strictBuildGuard: false,
+  });
+  assert.notEqual(otherProfile, uncached);
+  assert.equal(otherProfile.trust, CREDENTIAL_TRUST.evergreen);
+
+  // Strict mode changes the cache key; the cached profile is never returned.
+  assert.throws(
+    () => readNativeCredentialProfile({
+      appDir: install.appDir,
+      builds,
+      cacheFile,
+      strictBuildGuard: true,
+    }),
+    throwsCode('trae_credential_version_unsupported'),
+  );
+});
+
+test('candidate priority: inline harness AAD wins over a matching ai_agent.dll', (t) => {
+  const install = fakeHarnessOnlyInstall(t, { version: EVERGREEN_VERSION });
+  const moduleDir = path.join(install.appDir, 'modules', 'ai-agent');
+  // Cross-file invariants hold and the AAD equals the harness inline AAD.
+  const aiAgent = dllBytes(`${KEY_HEX}${AAD}${SALT_HEX}`, AI_AGENT_MARKER, {
+    before: 'ai-agent-prelude',
+    after: 'ai-agent-epilogue',
+  });
+  fs.writeFileSync(path.join(moduleDir, 'ai_agent.dll'), aiAgent);
+
+  const profile = readNativeCredentialProfile({
+    appDir: install.appDir,
+    builds: {},
+    cacheFile: null,
+    strictBuildGuard: false,
+  });
+  assert.equal(profile.layout, 'harness-only');
+  assert.equal(profile.aiAgentSha256, null);
+  const harnessFile = path.join(moduleDir, 'harness.dll');
+  const stat = fs.statSync(harnessFile);
+  assert.equal(profile.identity, `${EVERGREEN_VERSION}|${harnessFile}:${stat.size}:${stat.mtimeMs}`);
+  assert.equal(profile.identity.includes('ai_agent.dll'), false);
+
+  const cacheFile = path.join(createTempDir(t, 'verified-cache'), 'verified-builds.json');
+  // Harness-only builds are never allowed to become provisional.
+  assert.throws(
+    () => verifyCredentialProfileAgainstCatalog(profile, [], { allowEmpty: true, cacheFile }),
+    throwsCode('trae_credential_empty_catalog_unverified'),
+  );
+  assert.equal(exists(cacheFile), false);
+});
+
+test('candidate selection fails closed on conflicting AADs or zero candidates', (t) => {
+  // Both candidates valid but with different AADs.
+  const conflict = fakeHarnessOnlyInstall(t, { version: EVERGREEN_VERSION });
+  const conflictDir = path.join(conflict.appDir, 'modules', 'ai-agent');
+  fs.writeFileSync(
+    path.join(conflictDir, 'ai_agent.dll'),
+    dllBytes(`${KEY_HEX}${'9876543210'}${SALT_HEX}`, AI_AGENT_MARKER),
+  );
+  assert.throws(
+    () => readNativeCredentialProfile({
+      appDir: conflict.appDir,
+      builds: {},
+      cacheFile: null,
+      strictBuildGuard: false,
+    }),
+    throwsCode('trae_credential_profile_unknown'),
+  );
+
+  // Harness without an inline AAD and no ai_agent.dll: zero valid candidates.
+  const zero = fakeHarnessOnlyInstall(t, {
+    version: EVERGREEN_VERSION,
+    harness: harnessOnlyBytes(`${KEY_HEX}${SALT_HEX}`, HARNESS_MARKER, { aadRepeat: 0 }),
+  });
+  assert.throws(
+    () => readNativeCredentialProfile({
+      appDir: zero.appDir,
+      builds: {},
+      cacheFile: null,
+      strictBuildGuard: false,
+    }),
+    throwsCode('trae_credential_profile_unknown'),
+  );
+
+  // Dual-layout DLLs without an inline AAD and no ai_agent.dll: zero candidates.
+  const missingDual = fakeInstall(t, { version: EVERGREEN_VERSION });
+  fs.rmSync(path.join(missingDual.appDir, 'modules', 'ai-agent', 'ai_agent.dll'));
+  assert.throws(
+    () => readNativeCredentialProfile({
+      appDir: missingDual.appDir,
+      builds: {},
+      cacheFile: null,
+      strictBuildGuard: false,
+    }),
+    throwsCode('trae_credential_profile_unknown'),
+  );
+});
+
+test('verified-builds cache stores public fingerprints and invalidates on tamper', async (t) => {
+  const install = fakeInstall(t, { version: EVERGREEN_VERSION });
+  const cacheFile = path.join(createTempDir(t, 'verified-cache'), 'verified-builds.json');
+  const builds = {};
+  const profile = readNativeCredentialProfile({
+    appDir: install.appDir,
+    builds,
+    cacheFile,
+    strictBuildGuard: false,
+  });
+  assert.equal(profile.trust, CREDENTIAL_TRUST.evergreen);
+  assert.equal(exists(cacheFile), false);
+
+  const userAk = encodeCredential('test-only-user-upstream-key', profile);
+  const verified = verifyCredentialProfileAgainstCatalog(profile, [{ ak: userAk }], { cacheFile });
+  assert.deepEqual(
+    { ok: verified.ok, trust: verified.trust, matched: verified.matched },
+    { ok: true, trust: CREDENTIAL_TRUST.cryptographicallyVerified, matched: 1 },
+  );
+  assert.equal(verified.profile.trust, CREDENTIAL_TRUST.cryptographicallyVerified);
+  assert.equal(verified.profile.verified, true);
+  assert.equal(Object.isFrozen(verified.profile), true);
+  assert.equal(profile.trust, CREDENTIAL_TRUST.evergreen, 'the input evergreen profile is not mutated');
+  assert.equal(profile.verified, false);
+
+  const entryKeys = ['aadSha256', 'aiAgent', 'arch', 'harness', 'layout', 'platform', 'verifiedAt', 'version'];
+  const cache = readJson(cacheFile);
+  assert.equal(cache.version, BUILD_CACHE_VERSION);
+  const cacheKey = `win32:${process.arch}:${EVERGREEN_VERSION}:dual-dll`;
+  assert.deepEqual(Object.keys(cache.builds), [cacheKey]);
+  const entry = cache.builds[cacheKey];
+  assert.deepEqual(Object.keys(entry).sort(), entryKeys);
+  assert.equal(entry.version, EVERGREEN_VERSION);
+  assert.equal(entry.platform, 'win32');
+  assert.equal(entry.arch, process.arch);
+  assert.equal(entry.layout, 'dual-dll');
+  assert.equal(entry.harness, sha256Hex(install.harness));
+  assert.equal(entry.aiAgent, sha256Hex(install.aiAgent));
+  assert.equal(entry.aadSha256, sha256Hex(Buffer.from(AAD, 'ascii')));
+  assert.equal(typeof entry.verifiedAt, 'string');
+  const raw = fs.readFileSync(cacheFile, 'utf8');
+  for (const secret of [LOCAL_TOKEN, KEY_HEX, SALT_HEX, AAD, userAk]) {
+    assert.equal(raw.includes(secret), false);
+  }
+
+  // Same module instance returns the upgraded frozen profile.
+  const sameProcess = readNativeCredentialProfile({
+    appDir: install.appDir,
+    builds,
+    cacheFile,
+    strictBuildGuard: false,
+  });
+  assert.equal(sameProcess, verified.profile);
+  assert.equal(sameProcess.trust, CREDENTIAL_TRUST.cryptographicallyVerified);
+
+  // A fresh module instance reads the disk cache as 'cached'.
+  const fresh = await freshCredentialModule();
+  const cached = fresh.readNativeCredentialProfile({
+    appDir: install.appDir,
+    builds: {},
+    cacheFile,
+    strictBuildGuard: false,
+  });
+  assert.equal(cached.trust, CREDENTIAL_TRUST.cached);
+  assert.equal(cached.verified, true);
+  assert.deepEqual(cached.key, profile.key);
+  assert.equal(cached.aiAgentSha256, sha256Hex(install.aiAgent));
+
+  // Tampering ai_agent.dll invalidates the dual-dll cache entry.
+  const moduleDir = path.join(install.appDir, 'modules', 'ai-agent');
+  const aiAgentFile = path.join(moduleDir, 'ai_agent.dll');
+  const harnessFile = path.join(moduleDir, 'harness.dll');
+  const originalAiAgent = fs.readFileSync(aiAgentFile);
+  const originalHarness = fs.readFileSync(harnessFile);
+  fs.writeFileSync(aiAgentFile, Buffer.concat([originalAiAgent, Buffer.from('tamper')]));
+  const afterAiTamper = await freshCredentialModule();
+  const tamperedAi = afterAiTamper.readNativeCredentialProfile({
+    appDir: install.appDir,
+    builds: {},
+    cacheFile,
+    strictBuildGuard: false,
+  });
+  assert.equal(tamperedAi.trust, CREDENTIAL_TRUST.evergreen);
+  assert.equal(tamperedAi.verified, false);
+  assert.notEqual(tamperedAi.aiAgentSha256, entry.aiAgent);
+
+  // Tampering harness.dll invalidates the cache entry (harness digest differs).
+  fs.writeFileSync(aiAgentFile, originalAiAgent);
+  fs.writeFileSync(harnessFile, Buffer.concat([originalHarness, Buffer.from('tamper')]));
+  const afterHarnessTamper = await freshCredentialModule();
+  const tamperedHarness = afterHarnessTamper.readNativeCredentialProfile({
+    appDir: install.appDir,
+    builds: {},
+    cacheFile,
+    strictBuildGuard: false,
+  });
+  assert.equal(tamperedHarness.trust, CREDENTIAL_TRUST.evergreen);
+  assert.equal(tamperedHarness.verified, false);
+  assert.notEqual(tamperedHarness.harnessSha256, entry.harness);
+
+  // Restore the DLLs so subsequent cache mutations test cache matching only.
+  fs.writeFileSync(aiAgentFile, originalAiAgent);
+  fs.writeFileSync(harnessFile, originalHarness);
+  const originalCache = JSON.parse(JSON.stringify(cache));
+  const mutations = [
+    ['version', (doc) => { doc.builds[cacheKey].version = '3.6.98'; }],
+    ['platform', (doc) => { doc.builds[cacheKey].platform = 'darwin'; }],
+    ['arch', (doc) => { doc.builds[cacheKey].arch = 'arm64'; }],
+    ['layout', (doc) => { doc.builds[cacheKey].layout = 'harness-only'; }],
+    ['harness', (doc) => { doc.builds[cacheKey].harness = '0'.repeat(64); }],
+    ['aiAgent', (doc) => { doc.builds[cacheKey].aiAgent = '0'.repeat(64); }],
+    ['aiAgent-null', (doc) => { doc.builds[cacheKey].aiAgent = null; }],
+    ['aadSha256', (doc) => { doc.builds[cacheKey].aadSha256 = '0'.repeat(64); }],
+    ['verifiedAt', (doc) => { doc.builds[cacheKey].verifiedAt = ''; }],
+  ];
+  for (const [label, mutate] of mutations) {
+    const doc = JSON.parse(JSON.stringify(originalCache));
+    mutate(doc);
+    writeJson(cacheFile, doc);
+    const mutationModule = await freshCredentialModule();
+    const result = mutationModule.readNativeCredentialProfile({
+      appDir: install.appDir,
+      builds: {},
+      cacheFile,
+      strictBuildGuard: false,
+    });
+    assert.equal(result.trust, CREDENTIAL_TRUST.evergreen, label);
+    assert.equal(result.verified, false, label);
+  }
+
+  // Corrupt or unknown-version cache files are treated as uncached.
+  for (const content of ['{not json', JSON.stringify({ version: 2, builds: {} }), JSON.stringify([])]) {
+    fs.writeFileSync(cacheFile, content);
+    const corruptModule = await freshCredentialModule();
+    const result = corruptModule.readNativeCredentialProfile({
+      appDir: install.appDir,
+      builds: {},
+      cacheFile,
+      strictBuildGuard: false,
+    });
+    assert.equal(result.trust, CREDENTIAL_TRUST.evergreen);
+    assert.equal(result.verified, false);
+  }
+});
+
+test('harness-only cache tracks aiAgent as null and rejects mismatches', async (t) => {
+  const install = fakeHarnessOnlyInstall(t, { version: EVERGREEN_VERSION });
+  const cacheFile = path.join(createTempDir(t, 'verified-cache'), 'verified-builds.json');
+  const profile = readNativeCredentialProfile({
+    appDir: install.appDir,
+    builds: {},
+    cacheFile,
+    strictBuildGuard: false,
+  });
+  const verified = verifyCredentialProfileAgainstCatalog(
+    profile,
+    [{ ak: encodeCredential('test-only-user-key', profile) }],
+    { cacheFile },
+  );
+  assert.equal(verified.profile.layout, 'harness-only');
+  const key = `win32:${process.arch}:${EVERGREEN_VERSION}:harness-only`;
+  const cache = readJson(cacheFile);
+  assert.equal(cache.builds[key].aiAgent, null);
+  assert.equal(cache.builds[key].layout, 'harness-only');
+  const raw = fs.readFileSync(cacheFile, 'utf8');
+  assert.equal(raw.includes('ai_agent.dll'), false);
+
+  const fresh = await freshCredentialModule();
+  const cached = fresh.readNativeCredentialProfile({
+    appDir: install.appDir,
+    builds: {},
+    cacheFile,
+    strictBuildGuard: false,
+  });
+  assert.equal(cached.trust, CREDENTIAL_TRUST.cached);
+  assert.equal(cached.aiAgentSha256, null);
+
+  writeJson(cacheFile, {
+    version: BUILD_CACHE_VERSION,
+    builds: { [key]: { ...cache.builds[key], aiAgent: '0'.repeat(64) } },
+  });
+  const mismatch = await freshCredentialModule();
+  const result = mismatch.readNativeCredentialProfile({
+    appDir: install.appDir,
+    builds: {},
+    cacheFile,
+    strictBuildGuard: false,
+  });
+  assert.equal(result.trust, CREDENTIAL_TRUST.evergreen);
+  assert.equal(result.verified, false);
+});
+
+test('verifyCredentialProfileAgainstCatalog trust, requirePlaintext, failure and provisional rules', async (t) => {
+  const install = fakeInstall(t, { version: EVERGREEN_VERSION });
+  const cacheDir = createTempDir(t, 'verified-cache');
+  const cacheFile = path.join(cacheDir, 'verified-builds.json');
+  const profile = readNativeCredentialProfile({
+    appDir: install.appDir,
+    builds: {},
+    cacheFile: null,
+    strictBuildGuard: false,
+  });
+  assert.equal(profile.trust, CREDENTIAL_TRUST.evergreen);
+
+  // Allowlisted profiles pass directly, even with an empty catalog.
+  const allowedInstall = fakeInstall(t);
+  const allowedProfile = readNativeCredentialProfile({
+    appDir: allowedInstall.appDir,
+    builds: allowedInstall.builds,
+    cacheFile: null,
+  });
+  const direct = verifyCredentialProfileAgainstCatalog(allowedProfile, [], { cacheFile: null });
+  assert.deepEqual(direct, {
+    ok: true,
+    trust: CREDENTIAL_TRUST.verified,
+    matched: 0,
+    profile: allowedProfile,
+  });
+
+  // Any successfully authenticated plaintext counts (user's own upstream key).
+  const userAk = encodeCredential('test-only-user-upstream-key', profile);
+  const proved = verifyCredentialProfileAgainstCatalog(profile, [{ ak: userAk }], { cacheFile });
+  assert.equal(proved.trust, CREDENTIAL_TRUST.cryptographicallyVerified);
+  assert.equal(proved.matched, 1);
+  assert.equal(proved.profile.trust, CREDENTIAL_TRUST.cryptographicallyVerified);
+  assert.equal(proved.profile.verified, true);
+  assert.equal(Object.isFrozen(proved.profile), true);
+  assert.equal(exists(cacheFile), true);
+
+  // A fresh cached profile passes directly with trust=cached.
+  const fresh = await freshCredentialModule();
+  const cachedProfile = fresh.readNativeCredentialProfile({
+    appDir: install.appDir,
+    builds: {},
+    cacheFile,
+    strictBuildGuard: false,
+  });
+  assert.equal(cachedProfile.trust, CREDENTIAL_TRUST.cached);
+  const cachedDirect = fresh.verifyCredentialProfileAgainstCatalog(cachedProfile, [], { cacheFile });
+  assert.equal(cachedDirect.ok, true);
+  assert.equal(cachedDirect.trust, CREDENTIAL_TRUST.cached);
+  assert.equal(cachedDirect.matched, 0);
+
+  // requirePlaintext only accepts exactly that plaintext.
+  const otherInstall = fakeInstall(t, { version: EVERGREEN_VERSION });
+  const otherCacheFile = path.join(createTempDir(t, 'verified-cache'), 'verified-builds.json');
+  const otherProfile = readNativeCredentialProfile({
+    appDir: otherInstall.appDir,
+    builds: {},
+    cacheFile: null,
+    strictBuildGuard: false,
+  });
+  const foreignPlaintextAk = encodeCredential('test-only-foreign-key', otherProfile);
+  assert.throws(
+    () => verifyCredentialProfileAgainstCatalog(otherProfile, [{ ak: foreignPlaintextAk }], {
+      cacheFile: otherCacheFile,
+      requirePlaintext: LOCAL_TOKEN,
+    }),
+    throwsCode('trae_credential_key_unverified'),
+  );
+  assert.equal(exists(otherCacheFile), false);
+  assert.equal(otherProfile.trust, CREDENTIAL_TRUST.evergreen);
+  const ownAk = encodeCredential(LOCAL_TOKEN, otherProfile);
+  const ownProof = verifyCredentialProfileAgainstCatalog(otherProfile, [{ ak: ownAk }], {
+    cacheFile: otherCacheFile,
+    requirePlaintext: LOCAL_TOKEN,
+  });
+  assert.equal(ownProof.trust, CREDENTIAL_TRUST.cryptographicallyVerified);
+  assert.equal(ownProof.matched, 1);
+
+  // All ak entries fail -> key_unverified, no cache write, profile untouched.
+  const failInstall = fakeInstall(t, { version: EVERGREEN_VERSION });
+  const failCacheFile = path.join(createTempDir(t, 'verified-cache'), 'verified-builds.json');
+  const failProfile = readNativeCredentialProfile({
+    appDir: failInstall.appDir,
+    builds: {},
+    cacheFile: null,
+    strictBuildGuard: false,
+  });
+  assert.throws(
+    () => verifyCredentialProfileAgainstCatalog(failProfile, [
+      { ak: 'not-base64!!' },
+      { ak: encodeCredential('x', { ...failProfile, key: Buffer.alloc(CRYPTO.keyBytes, 9) }) },
+      { id: 'no-ak' },
+    ], { cacheFile: failCacheFile }),
+    throwsCode('trae_credential_key_unverified'),
+  );
+  assert.equal(exists(failCacheFile), false);
+  assert.equal(failProfile.trust, CREDENTIAL_TRUST.evergreen);
+  assert.equal(failProfile.verified, false);
+
+  // Empty/absent ak catalog: default rejects; allowEmpty only permits dual-dll.
+  assert.throws(
+    () => verifyCredentialProfileAgainstCatalog(failProfile, [{ id: 'no-ak' }], { cacheFile: failCacheFile }),
+    throwsCode('trae_credential_empty_catalog_unverified'),
+  );
+  // An empty-string ak counts as no usable ak entry.
+  assert.throws(
+    () => verifyCredentialProfileAgainstCatalog(failProfile, [{ ak: '' }], {
+      cacheFile: failCacheFile,
+    }),
+    throwsCode('trae_credential_empty_catalog_unverified'),
+  );
+  const provisional = verifyCredentialProfileAgainstCatalog(failProfile, [], {
+    allowEmpty: true,
+    cacheFile: failCacheFile,
+  });
+  assert.deepEqual(provisional, {
+    ok: true,
+    trust: CREDENTIAL_TRUST.emptyCatalogProvisional,
+    provisional: true,
+    matched: 0,
+    profile: failProfile,
+  });
+  assert.equal(exists(failCacheFile), false);
+  assert.equal(failProfile.trust, CREDENTIAL_TRUST.evergreen);
+
+  // Harness-only builds are never provisional, even with allowEmpty.
+  const harnessOnly = fakeHarnessOnlyInstall(t, { version: EVERGREEN_VERSION });
+  const harnessProfile = readNativeCredentialProfile({
+    appDir: harnessOnly.appDir,
+    builds: {},
+    cacheFile: null,
+    strictBuildGuard: false,
+  });
+  assert.equal(harnessProfile.layout, 'harness-only');
+  assert.throws(
+    () => verifyCredentialProfileAgainstCatalog(harnessProfile, [], { allowEmpty: true }),
+    throwsCode('trae_credential_empty_catalog_unverified'),
+  );
+});
+
+test('recordVerifiedBuild preserves other entries, ignores corrupt files and reports write failures', (t) => {
+  const cacheFile = path.join(createTempDir(t, 'verified-cache'), 'verified-builds.json');
+  const harnessOnly = fakeHarnessOnlyInstall(t, { version: '3.6.98' });
+  const harnessProfile = readNativeCredentialProfile({
+    appDir: harnessOnly.appDir,
+    builds: {},
+    cacheFile: null,
+    strictBuildGuard: false,
+  });
+  const dual = fakeInstall(t, { version: '3.6.97' });
+  const dualProfile = readNativeCredentialProfile({
+    appDir: dual.appDir,
+    builds: {},
+    cacheFile: null,
+    strictBuildGuard: false,
+  });
+
+  assert.equal(recordVerifiedBuild(cacheFile, null), null);
+  assert.equal(recordVerifiedBuild(null, harnessProfile), null);
+  assert.equal(recordVerifiedBuild(cacheFile, { ...harnessProfile, harnessSha256: '' }), null);
+
+  recordVerifiedBuild(cacheFile, harnessProfile);
+  recordVerifiedBuild(cacheFile, dualProfile);
+  const doc = readJson(cacheFile);
+  assert.equal(Object.keys(doc.builds).length, 2);
+  assert.equal(doc.builds[`win32:${process.arch}:3.6.98:harness-only`].aiAgent, null);
+  assert.equal(doc.builds[`win32:${process.arch}:3.6.97:dual-dll`].aiAgent, dualProfile.aiAgentSha256);
+
+  // A corrupt file is replaced by a valid single-entry cache.
+  fs.writeFileSync(cacheFile, '{not json');
+  recordVerifiedBuild(cacheFile, harnessProfile);
+  const replaced = readJson(cacheFile);
+  assert.equal(replaced.version, BUILD_CACHE_VERSION);
+  assert.equal(Object.keys(replaced.builds).length, 1);
+
+  // A write failure surfaces as sync_file_unwritable.
+  const blocker = path.join(createTempDir(t, 'verified-cache-blocker'), 'blocker');
+  fs.writeFileSync(blocker, 'not a directory');
+  assert.throws(
+    () => recordVerifiedBuild(path.join(blocker, 'verified-builds.json'), harnessProfile),
+    throwsCode('sync_file_unwritable'),
+  );
 });

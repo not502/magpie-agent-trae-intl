@@ -4,12 +4,21 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { createBridge, connectionPath, startHost } from '../src/bridge.mjs';
-import { BRIDGE_NAME, ENV, LOCAL_TOKEN, PRODUCT } from '../src/constants.mjs';
+import { BRIDGE_NAME, CREDENTIAL_TRUST, ENV, LOCAL_TOKEN, PRODUCT } from '../src/constants.mjs';
+import { encodeCredential, readNativeCredentialProfile } from '../src/credential.mjs';
 import { createTempDir, exists, writeJson } from './helpers/temp.mjs';
 import { bodyOf, closeServer, delay, listen, request } from './helpers/http.mjs';
+import {
+  HARNESS_MARKER,
+  KEY_HEX,
+  SALT_HEX,
+  AAD,
+  harnessOnlyBytes,
+} from './helpers/dll.mjs';
 
 const MODELS = Object.freeze([
   Object.freeze({
@@ -532,4 +541,98 @@ test('startHost rejects an invalid port', () => {
   for (const port of [0, -1, 65536, 1.5, '3499']) {
     assert.throws(() => startHost({ port }), (error) => error.code === 'trae_bridge_port_invalid');
   }
+});
+
+test('health forwards only whitelisted sync trust values', async (t) => {
+  const f = await fixture(t);
+  const statusFile = path.join(f.dir, 'sync-status.json');
+  const values = Object.values(CREDENTIAL_TRUST);
+  for (const trust of values) {
+    writeJson(statusFile, { state: 'synced', models: 1, revision: 'a'.repeat(64), trust });
+    const sync = (await request(f.port)).json().sync;
+    assert.equal(sync.trust, trust);
+    assert.equal(sync.state, 'synced');
+    assert.equal(sync.models, 1);
+  }
+  for (const trust of ['bogus', 'VERIFIED', '', 42, null]) {
+    writeJson(statusFile, { state: 'synced', models: 1, trust });
+    const sync = (await request(f.port)).json().sync;
+    assert.equal(Object.hasOwn(sync, 'trust'), false, String(trust));
+  }
+});
+
+test('makeDefaultDecoder accepts an evergreen native envelope and honours strict mode', async (t) => {
+  const installDir = createTempDir(t, 'bridge-evergreen');
+  const appDir = path.join(installDir, 'resources', 'app');
+  const moduleDir = path.join(appDir, 'modules', 'ai-agent');
+  const home = createTempDir(t, 'bridge-home');
+  fs.mkdirSync(moduleDir, { recursive: true });
+  fs.writeFileSync(path.join(installDir, 'Trae.exe'), 'test-only-exe');
+  writeJson(path.join(appDir, 'product.json'), {
+    applicationName: 'trae',
+    providerCode: 'i18n',
+    packageType: 'TRAE_I18N',
+    appVersion: '3.6.99',
+  });
+  const harness = harnessOnlyBytes(`${KEY_HEX}${SALT_HEX}`, HARNESS_MARKER, { aad: AAD });
+  fs.writeFileSync(path.join(moduleDir, 'harness.dll'), harness);
+
+  const profile = readNativeCredentialProfile({
+    appDir,
+    builds: {},
+    cacheFile: null,
+    strictBuildGuard: false,
+  });
+  assert.equal(profile.layout, 'harness-only');
+  assert.equal(profile.trust, CREDENTIAL_TRUST.evergreen);
+  const envelope = encodeCredential(LOCAL_TOKEN, profile);
+
+  const saved = {
+    app: process.env[ENV.appOverride],
+    strict: process.env[ENV.strictBuildGuard],
+    home: process.env.HOME,
+    profile: process.env.USERPROFILE,
+  };
+  t.after(() => {
+    for (const [key, value] of [
+      [ENV.appOverride, saved.app],
+      [ENV.strictBuildGuard, saved.strict],
+      ['HOME', saved.home],
+      ['USERPROFILE', saved.profile],
+    ]) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  process.env[ENV.appOverride] = installDir;
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  delete process.env[ENV.strictBuildGuard];
+
+  const f = await fixture(t);
+  const allowed = await request(f.port, {
+    path: '/v1/models',
+    headers: { authorization: `Bearer ${envelope}` },
+  });
+  assert.equal(allowed.status, 200);
+  assert.equal(allowed.json().object, 'list');
+  assert.equal(f.upstreamRequests.length, 0);
+
+  // Strict mode is read by the no-argument profile call inside the decoder and
+  // rejects even though the structural profile previously worked.
+  process.env[ENV.strictBuildGuard] = '1';
+  const second = await fixture(t);
+  const rejected = await request(second.port, {
+    path: '/v1/models',
+    headers: { authorization: `Bearer ${envelope}` },
+  });
+  assert.equal(rejected.status, 401);
+  errorOf(rejected);
+  const health = (await request(second.port)).json();
+  assert.equal(health.rejected, 1);
+  assert.equal(health.lastRejection.code, 'local_auth_invalid');
+
+  // The public plaintext marker stays accepted in strict mode (D9).
+  const plaintext = await request(second.port, { path: '/v1/models', headers: AUTH });
+  assert.equal(plaintext.status, 200);
 });

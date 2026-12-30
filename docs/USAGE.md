@@ -4,12 +4,12 @@
 
 > **适用环境**
 >
-> Windows 10/11 x64、Trae 国际版 3.6.38（只读实测）、Magpie 0.1.4596。同时保留 Trae 国际版 3.6.20 兼容（真实账号验收）。其他构建、macOS、Linux 未验证。
+> Windows 10/11 x64、Trae 国际版 3.6.46（只读实测）、Magpie 0.1.4596。同时保留 Trae 国际版 3.6.38 与 3.6.20 兼容（3.6.20 已完成真实账号验收）。其他构建、macOS、Linux 未验证。
 >
 > 文中把两类结论分开写：
 >
 > - **代码行为**：能在 `src/`、`cli.mjs` 和离线测试中找到依据。
-> - **客户端行为**：3.6.20 的模型目录新增/修改/删除已通过真实账号验收（2026-11-21）；3.6.38 的会话与 `batch_get_detail_param` 目录读取已只读实测通过（目录回显 `max_tokens`/`prompt_max_tokens`，不再返回 `sk`；`model_list` 返回 HTTP 400/业务码 4001，不可用），但 3.6.38 上的写请求、端到端聊天与窗口刷新时序尚未做端到端验证，仍以 Trae 实际客户端为准（3.6.38 当前也不在热刷新允许表中，见 5.3/5.12）。遇到不一致时，按第 10 节收集信息。
+> - **客户端行为**：3.6.20 的模型目录新增/修改/删除已通过真实账号验收（2026-11-21）；3.6.38 与 3.6.46 的会话与 `batch_get_detail_param` 目录读取已只读实测通过（目录回显 `max_tokens`/`prompt_max_tokens`，不再返回 `sk`；`model_list` 返回 HTTP 400/业务码 4001，不可用），但 3.6.38 / 3.6.46 上的写请求、端到端聊天与窗口刷新时序尚未做端到端验证，仍以 Trae 实际客户端为准（3.6.38 / 3.6.46 当前也不在热刷新允许表中，见 5.3/5.12）。遇到不一致时，按第 10 节收集信息。
 
 ---
 
@@ -44,23 +44,24 @@ node --version
 ### 1.2 确认 Trae 国际版
 
 1. 打开 Trae，确认界面是国际版（不是 Trae CN）。
-2. 在“关于”或帮助信息中确认版本为 **3.6.38** 或 **3.6.20**（两者都在凭据允许表中；热刷新允许表当前仅 3.6.20）。
+2. 在“关于”或帮助信息中确认版本为 **3.6.46**、**3.6.38** 或 **3.6.20**（三者都在凭据允许表中；热刷新允许表当前仅 3.6.20）。其他 `3.6.x` 正式版本在未设置严格模式时可走 evergreen 结构通道，但必须通过账户目录已有 `ak` 的解密证明才能写云（见 5.2）。
 3. 确认已经登录，模型菜单能正常打开。
 4. 关闭 Trae 前先记住是否还有未保存的会话。
 
 插件会读取 `<Trae 安装目录>/resources/app/product.json`，要求：
 
-- `applicationName` 为 `trae`
+- `applicationName` 存在时必须为 `trae`（大小写不敏感）；`readProduct` 允许缺省该字段以兼容旧夹具，但 `resolveAppDir` 发现阶段要求通过校验
 - `providerCode` 为 `i18n`
 - `packageType` 缺失或为 `TRAE_I18N`
-- 凭据阶段还要求 `appVersion` 在凭据允许表中（当前为 `3.6.38` 与 `3.6.20`）
+- 凭据阶段：`appVersion` 命中 `VERIFIED_BUILDS`（当前 `3.6.46`、`3.6.38`、`3.6.20`）走精确哈希通道；未列白的 `3.6.x` 仅在 `MAGPIE_TRAE_INTL_STRICT_BUILD_GUARD` 未设为 `1` 时走 evergreen 结构通道；其他版本拒绝
 
-发现阶段任何一项不满足都会失败关闭；版本不在允许表时，同步会在派生凭据前停下，不会尝试“猜”一个可用配置。
+发现阶段任何一项不满足都会失败关闭；严格模式下未列白版本会在查询任何缓存前被拒绝，不会尝试“猜”一个可用配置。
 
 凭据布局：
 
-- **3.6.38**：`resources/app/modules/ai-agent` 只有 `harness.dll`，没有 `ai_agent.dll`。插件只读取 `harness.dll`，从中提取 84 位（84 个十六进制字符）key/salt 前缀派生 AES-256-GCM 密钥，并从其代码中唯一的 10 位十进制立即数提取 AAD，再校验 AAD 的 SHA-256 命中允许表（不记录 AAD 明文）。
+- **3.6.46 / 3.6.38**：`resources/app/modules/ai-agent` 只有 `harness.dll`，没有 `ai_agent.dll`。插件只读取 `harness.dll`，从中提取 84 位（84 个十六进制字符）key/salt 前缀派生 AES-256-GCM 密钥，并从其代码中唯一的 10 位十进制立即数提取 AAD，再校验 AAD 的 SHA-256 命中允许表（不记录 AAD 明文）。
 - **3.6.20**：走旧的双 DLL 分支，同时读取 `harness.dll` 与 `ai_agent.dll`，校验两个整文件 SHA-256，AAD 取自 `ai_agent.dll` 前缀中的 10 位 ASCII 数字。
+- **未列白 3.6.x（evergreen）**：结构唯一性 + 往返自检；若 harness 内有唯一内联 AAD 则优先 `harness-only`（即使残留匹配的 `ai_agent.dll`）；双候选 AAD 冲突或零候选失败关闭。只有写云前目录中至少一条 `ak` 能用派生 key/AAD 解密成功（或显式允许的 dual-dll 空目录 provisional，且首个自建模型回读解出 `LOCAL_TOKEN`）才继续。
 
 ### 1.3 确认没有第二个副本
 
@@ -211,7 +212,7 @@ magpie-trae-intl: the local bridge on 127.0.0.1:3499 is not answering.
 
 | 字段 | 期望 | 说明 |
 | --- | --- | --- |
-| `product.appVersion` | `3.6.38` 或 `3.6.20` | 实际读到的 Trae 版本 |
+| `product.appVersion` | `3.6.46`、`3.6.38` 或 `3.6.20` | 实际读到的 Trae 版本 |
 | `product.providerCode` | `i18n` | 不是 `i18n` 说明指向了 CN 或错误目录 |
 | `paths.appSource` | `env` / `registry` / `fallback` | 安装目录来源；不会打印绝对路径 |
 | `region` | `CN` / `SG` / `US` / `normal` / `USTTP` / `UNKNOWN` | 模型 API 区域 |
@@ -220,10 +221,14 @@ magpie-trae-intl: the local bridge on 127.0.0.1:3499 is not answering.
 | `session.expiresAtPassed` | `false` | JWT 是否已过期 |
 | `session.deviceKeys` | `1` | 设备键必须唯一 |
 | `credential.mode` | `native` | 默认原生封套 |
-| `credential.profileAvailable` | `true` | 凭据 profile 派生是否成功（3.6.38 只读 `harness.dll`；3.6.20 读取双 DLL） |
-| `credential.buildAllowed` | `true` | 版本是否在允许表 |
-| `catalog` | `batch` | 目录读取策略（3.6.38 上 `model_list` 返回 HTTP 400/业务码 4001，不可用） |
-| `clientRefresh` | `off` / `installed` / `unsupported` | 热刷新状态（热刷新允许表当前仅 3.6.20；3.6.38 显示 `unsupported`；默认关闭） |
+| `credential.profileAvailable` | `true` | 凭据 profile 派生是否成功（3.6.46 / 3.6.38 只读 `harness.dll`；3.6.20 读取双 DLL；未列白 3.6.x 非严格时可为 `true`） |
+| `credential.buildAllowed` | `true` | 版本是否在精确白名单 `VERIFIED_BUILDS` 内（evergreen 仍为 `false`） |
+| `credential.profileTrust` | `verified` / `cached` / `evergreen` / `cryptographically_verified` / `null` | 精确白名单为 `verified`；evergreen 命中公开缓存为 `cached`，未命中为 `evergreen`；同一进程内 verify 升级后 `readNativeCredentialProfile` 缓存命中可返回 `cryptographically_verified`；`empty_catalog_provisional` 只属于 verify 返回结果，不会出现在 `profileTrust` 中；不可用为 `null` |
+| `credential.layout` | `dual-dll` / `harness-only` / `null` | 派生出的凭据布局 |
+| `credential.strictBuildGuard` | `false` | `MAGPIE_TRAE_INTL_STRICT_BUILD_GUARD=1` 时为 `true` |
+| `credential.profileCode` | `null` 或机器码 | profile 不可用时的白名单错误码（例如 `trae_credential_version_unsupported`）；可用时为 `null` |
+| `catalog` | `batch` | 目录读取策略（3.6.46 / 3.6.38 上 `model_list` 返回 HTTP 400/业务码 4001，不可用） |
+| `clientRefresh` | `off` / `installed` / `unsupported` | 热刷新状态（热刷新允许表当前仅 3.6.20；3.6.38 / 3.6.46 显示 `unsupported`；默认关闭） |
 | `sync.state` / `models` / `revision` | 与 status 文件一致 | 同步摘要 |
 
 `doctor` 只输出布尔值、版本、枚举和主机名；不输出 token、userId、deviceId、gatewayKey 或模型 `ak`/`sk`。
@@ -245,9 +250,12 @@ node cli.mjs sync
   "warnings": [],
   "revision": "<64 位十六进制>",
   "updatedAt": "<ISO 时间>",
-  "origin": "<主机名>"
+  "origin": "<主机名>",
+  "trust": "verified|cached|cryptographically_verified|empty_catalog_provisional (可选，实际只有这 4 个值)"
 }
 ```
+
+`trust` 仅在实际验证 native 凭据时出现：精确白名单 `verified`、公开缓存命中 `cached`、evergreen 目录证明或首个自建模型回读升级 `cryptographically_verified`、dual-dll 空目录 provisional 且本 pass 无新增时 `empty_catalog_provisional`。使用自定义 `credentialFactory`、`plaintext` 模式或断开同步时不带 `trust`。状态文件与同步产物只产生上述 4 个值；`/health` 读出清洗与 CLI sanitizer 接受完整 `CREDENTIAL_TRUST` 枚举（含 `evergreen`，作为对旧/外部状态文件的宽容白名单），其余值会被丢弃。
 
 失败时输出：
 
@@ -255,7 +263,7 @@ node cli.mjs sync
 { "error": "<机器码>" }
 ```
 
-退出码为 1。按第 5 节处理。
+退出码为 1。**前台 `node cli.mjs sync` 失败只打印机器码且不改 `sync-status.json`**；后台 `startModelSync` 失败才写入 `{state:"pending", code}`（见 3.3/5.4）。按第 5 节处理。
 
 ---
 
@@ -280,10 +288,10 @@ node cli.mjs sync
 - 每 5 秒检查 `connection.json`。
 - 内容未变且距上次检查 < 60 秒时跳过。
 - 内容变化（启用、断开、换模型、换端口）触发同步。
-- 失败写 `sync-status.json = {state:"pending", code}`；后续 tick 重试。连接内容变化时通常是下一个 5 秒 tick；空闲重试仍受 60 秒间隔限制。
+- 后台失败写 `sync-status.json = {state:"pending", code}`；后续 tick 重试。连接内容变化时通常是下一个 5 秒 tick；空闲重试仍受 60 秒间隔限制。前台 `node cli.mjs sync` 失败不改 status，只在标准输出打印 `{error: code}`。
 - 写操作顺序：pending → 云端 → 回读 → 落账；响应丢失不会重复创建/误删。
-- 3.6.38 的目录回显 `max_tokens` / `prompt_max_tokens`，这两个字段会参与回读一致性比较，不一致时触发更新；3.6.20 不回显这两个字段，跳过比较。
-- 3.6.38 的目录不再返回 `sk`，缺失按空串处理；还原接管条目时未知的原始 SK 会从更新体中省略，不会用空串覆盖。
+- 3.6.46 与 3.6.38 的目录回显 `max_tokens` / `prompt_max_tokens`，这两个字段会参与回读一致性比较，不一致时触发更新；3.6.20 不回显这两个字段，跳过比较。
+- 3.6.46 与 3.6.38 的目录不再返回 `sk`，缺失按空串处理；还原接管条目时未知的原始 SK 会从更新体中省略，不会用空串覆盖。
 
 ### 4.3 在 Magpie 中增删模型
 
@@ -324,7 +332,7 @@ node cli.mjs sync
 
 4. `signedIn=true` 且 `expiresAtPassed=false` 后再看 `sync`。
 5. 如果仍是 `trae_codec_unsupported`：
-   - 确认 Trae 版本在允许表内（3.6.38 或 3.6.20）；
+   - 确认 Trae 版本在允许表内（3.6.46、3.6.38 或 3.6.20）；
    - 不要手工修改 `storage.json`；
    - 记录错误码和版本，按第 10 节收集信息。
 6. 如果 `trae_device_unavailable`：
@@ -340,31 +348,48 @@ node cli.mjs sync
 - `trae_credential_version_unsupported`
 - `trae_credential_build_unsupported`
 - `trae_credential_profile_unknown`
+- `trae_credential_self_check_failed`
+- `trae_credential_key_unverified`
+- `trae_credential_empty_catalog_unverified`
 - `trae_credential_unavailable`
-- `doctor` 的 `credential.buildAllowed=false` 或 `profileAvailable=false`。
+- `doctor` 的 `credential.buildAllowed=false`、`profileAvailable=false` 或 `profileCode` 非空。
 
 **含义**
 
 | 错误码 | 含义 |
 | --- | --- |
-| `trae_credential_version_unsupported` | `product.json.appVersion` 不在允许表 |
-| `trae_credential_build_unsupported` | DLL 整文件 SHA-256 不匹配允许表，或 3.6.38 的 AAD SHA-256 不匹配允许表 |
-| `trae_credential_profile_unknown` | DLL 中的标记/前缀不唯一或不完整，或 3.6.38 的 AAD 立即数模式不唯一/不是 10 位十进制数字 |
+| `trae_credential_version_unsupported` | `product.json.appVersion` 不在精确白名单，且严格模式开启或版本不匹配 `^3\.6\.\d+$`（在读取 `verified-builds.json` 前拒绝） |
+| `trae_credential_build_unsupported` | 白名单命中的构建：DLL 整文件 SHA-256 或 3.6.46 / 3.6.38 的 AAD SHA-256 不匹配允许表（绝不回退 evergreen 或缓存） |
+| `trae_credential_profile_unknown` | 白名单/DLL 标记/前缀不唯一或不完整；harness-only AAD 立即数不唯一/非 10 位数字；evergreen 双候选 AAD 冲突或零有效候选 |
+| `trae_credential_self_check_failed` | evergreen 往返自检（`LOCAL_TOKEN`/空串）或 `localCredential` 新封套自检失败 |
+| `trae_credential_key_unverified` | evergreen 目录证明：目录中存在 `ak` 但全部无法用派生 key/AAD 解密（或 `requirePlaintext` 不匹配）；零云端写入、不创建/改写 state、不写缓存 |
+| `trae_credential_empty_catalog_unverified` | 目录没有可用 `ak`，且未显式允许 provisional 或布局不是 `dual-dll`（harness-only 永不 provisional） |
 | `trae_credential_unavailable` | `native` 模式下无法得到可用的派生 profile |
 
-**3.6.38 与 3.6.20 的布局差异**
+**双通道与严格模式**
 
-- **3.6.38**：`modules/ai-agent` 只有 `harness.dll`，没有 `ai_agent.dll`。插件从 `harness.dll` 提取 84 位（84 个十六进制字符）key/salt 前缀派生 AES-256-GCM 密钥，并从其代码中唯一的 10 位十进制立即数提取 AAD，再校验 AAD 的 SHA-256 命中允许表（不记录 AAD 明文）。
+- **精确白名单通道**：`3.6.46` / `3.6.38` / `3.6.20` 必须整文件 SHA-256（及 harness-only AAD 摘要）命中 `VERIFIED_BUILDS`；任何不符失败关闭，不尝试结构通道或缓存。
+- **evergreen 结构通道**：未列白 `3.6.x`（严格模式关闭）通过结构唯一性、交叉不变量、AAD 唯一性和往返自检派生 profile；只在 `write 云前`由 `verifyCredentialProfileAgainstCatalog` 用目录已有 `ak` 做 AES-GCM 认证证明。账户证明允许任意明文；冷启动自产条目回读必须解出 `LOCAL_TOKEN`。成功后在 `~/.config/magpie-trae-intl/verified-builds.json` 记录公开构建指纹（`version/platform/arch/layout/harness/aiAgent/aadSha256/verifiedAt`，不含 key/salt/AAD 明文/token）。
+- **严格模式**：`MAGPIE_TRAE_INTL_STRICT_BUILD_GUARD=1`（`profile` 层默认读取，包括 bridge 无参解码与 `doctor`）对未列白版本在查缓存前直接 `trae_credential_version_unsupported`。显式布尔选项可覆盖环境变量；`doctor` 显示 `strictBuildGuard`。
+- **空目录 provisional**：默认 `trae_credential_empty_catalog_unverified`；仅显式 `MAGPIE_TRAE_INTL_ALLOW_UNVERIFIED_EMPTY_CATALOG=1`（或 sync 选项）且布局为 `dual-dll` 时返回 `empty_catalog_provisional`，首个自产模型回读解出 `LOCAL_TOKEN` 后才升级为 `cryptographically_verified` 并写缓存。若 harness 存在唯一内联 AAD，则优先判定 `harness-only`，即使残留匹配的 `ai_agent.dll` 也不会获得 provisional 资格。
+
+**3.6.46 / 3.6.38 与 3.6.20 的布局差异**
+
+- **3.6.46 / 3.6.38**：`modules/ai-agent` 只有 `harness.dll`，没有 `ai_agent.dll`。插件从 `harness.dll` 提取 84 位（84 个十六进制字符）key/salt 前缀派生 AES-256-GCM 密钥，并从其代码中唯一的 10 位十进制立即数提取 AAD，再校验 AAD 的 SHA-256 命中允许表（不记录 AAD 明文）。
 - **3.6.20**：走旧的双 DLL 分支，同时读取 `harness.dll` 与 `ai_agent.dll`，校验两个整文件 SHA-256，AAD 取自 `ai_agent.dll` 前缀中的 10 位 ASCII 数字。
 - 缺少所需 DLL 报 `trae_installation_unavailable`；哈希或 AAD 摘要不匹配报 `trae_credential_build_unsupported`；标记/前缀或 AAD 立即数不唯一、格式不对报 `trae_credential_profile_unknown`。
+- `verified-builds.json` 匹配要求 `win32:<arch>:<version>:<layout>` 条目全字段相等；篡改 harness/aiAgent DLL 或缓存字段（含 `aiAgent=null` 语义）都会使缓存失效并退回 `evergreen` 重新证明，缓存损坏按未缓存处理。
 
 **处理**
 
-1. 确认安装的是**官方 Trae 国际版 3.6.38 或 3.6.20**，不是 CN、不是被修改过的构建。
+1. 确认安装的是**官方 Trae 国际版 3.6.46、3.6.38 或 3.6.20**，不是 CN、不是被修改过的构建。
 2. 确认 `MAGPIE_TRAE_INTL_APP` 没有指向旧版本或错误目录。
-3. 如果最近升级/降级过 Trae，恢复官方 3.6.38 或 3.6.20 后重试。
-4. 不要修改 DLL、不要伪造哈希、不要手动填 key/salt/AAD。插件会失败关闭。
-5. 其他构建需要重新测量 DLL 哈希/AAD 摘要并更新允许表，属于维护者工作，不是用户配置项。
+3. 如果最近升级/降级过 Trae，恢复官方 3.6.46 / 3.6.38 / 3.6.20 后重试；未列白 3.6.x 可先运行 `node cli.mjs doctor` 查看 `profileTrust`/`profileCode`。
+4. 遇到 `trae_credential_key_unverified`：说明目录里既有模型都无法用本机密钥解开，检查安装版本/是否被修改，不要删除账户里的其它模型；升级插件或恢复官方构建后重试。
+5. 遇到 `trae_credential_empty_catalog_unverified`：目录为空或只有不含 `ak` 的条目；可先在 Trae 中创建一个自定义模型让目录有可验证 `ak`，或仅在明确接受风险时用 `MAGPIE_TRAE_INTL_ALLOW_UNVERIFIED_EMPTY_CATALOG=1` 允许 dual-dll provisional。
+6. 需要完全禁止未列白构建时设置 `MAGPIE_TRAE_INTL_STRICT_BUILD_GUARD=1`；此时 `doctor` 会显示 `profileAvailable=false`、`profileCode=trae_credential_version_unsupported`。
+7. 不要修改 DLL、不要伪造哈希、不要手动填 key/salt/AAD。插件会失败关闭。
+8. 其他构建需要重新测量 DLL 哈希/AAD 摘要并更新允许表，属于维护者工作，不是用户配置项。
 
 **关于 `plaintext` 模式**
 
@@ -388,7 +413,7 @@ node cli.mjs sync
 
 默认关闭。如果你没有设置 `options.clientRefresh` 或 `MAGPIE_TRAE_INTL_CLIENT_REFRESH=1`，这些错误通常只出现在 Magpie stderr/诊断文件里，**不影响桥和目录同步**，可以忽略。
 
-当前**热刷新允许表**只包含 3.6.20 的 `out/main.js`。3.6.38 通过凭据允许表，但不在热刷新允许表内：其 `out/main.js`（4,068,418 字节、SHA-256 `bb31ae30e38604178bde4d86e71322afae634e184678d450491f298551794846`）没有通知器要求的字面窗口前缀 `vscode-file://vscode-app/`（只有无斜杠的 origin 字符串与 authority=`vscode-app` 的 URI 构造），运行时窗口匹配尚未验证，因此 3.6.38 上安装热刷新会报 `trae_client_refresh_build_unsupported`、`doctor` 显示 `clientRefresh=unsupported`。3.6.20 的补丁也只在临时副本上做过语法检查，真实客户端运行时行为尚未端到端验证，热刷新仍默认关闭。
+当前**热刷新允许表**只包含 3.6.20 的 `out/main.js`。凭据的 evergreen 结构通道与严格模式**不授予**热刷新权限：3.6.38 与 3.6.46 通过凭据允许表，但不在热刷新允许表内：3.6.38 的 `out/main.js`（4,068,418 字节、SHA-256 `bb31ae30e38604178bde4d86e71322afae634e184678d450491f298551794846`）与 3.6.46 的 `out/main.js`（4,437,842 字节、SHA-256 `25f971ec117d29e313b189db5a778e0b4913f0486227e872334b8d4135abd683`）没有通知器要求的字面窗口前缀 `vscode-file://vscode-app/`（只有无斜杠的 origin 字符串与 authority=`vscode-app` 的 URI 构造），运行时窗口匹配尚未验证，因此 3.6.38 / 3.6.46 上安装热刷新会报 `trae_client_refresh_build_unsupported`、`doctor` 显示 `clientRefresh=unsupported`。3.6.20 的补丁也只在临时副本上做过语法检查，真实客户端运行时行为尚未端到端验证，热刷新仍默认关闭。
 
 **处理**
 
@@ -423,6 +448,11 @@ node cli.mjs sync
 **含义**
 
 最近一次同步失败。桥仍可能在线，但 Trae 的模型目录可能停留在上一次成功的状态。插件会在后续 tick 重试；连接内容未变时仍受 60 秒空闲间隔限制；`sync_busy` 会被静默忽略。
+
+**前台与后台失败的区别**
+
+- 后台 `startModelSync` 失败会写 `sync-status.json = {state:"pending", code, updatedAt}`，`status` 的 `sync.state=pending`。
+- 前台 `node cli.mjs sync` 失败只在标准输出打印 `{ "error": "<机器码>" }` 并 exit 1，**不会改写** `sync-status.json`；不要把前台的失败误判为已写入 pending。需要刷新后台状态时，等下一个 tick 或查看 `status` 原有内容。
 
 **处理顺序**
 
@@ -535,7 +565,7 @@ Trae 的聊天请求会收到以下状态码；桥的错误体统一为：
 
 | 错误码 | 含义 | 处理 |
 | --- | --- | --- |
-| `trae_installation_unavailable` | 找不到 `Trae.exe`、`product.json`、安装目录或所需 DLL（3.6.38 为 `harness.dll`；3.6.20 为 `harness.dll` 与 `ai_agent.dll`） | 用 `MAGPIE_TRAE_INTL_APP` 指向 `<Trae 安装目录>` 或 `<Trae 安装目录>/resources/app` |
+| `trae_installation_unavailable` | 找不到 `Trae.exe`、`product.json`、安装目录或所需 DLL（3.6.46 / 3.6.38 为 `harness.dll`；3.6.20 为 `harness.dll` 与 `ai_agent.dll`） | 用 `MAGPIE_TRAE_INTL_APP` 指向 `<Trae 安装目录>` 或 `<Trae 安装目录>/resources/app` |
 | `trae_product_unreadable` | `product.json` 不是合法 JSON | 重新安装官方 Trae |
 | `trae_product_not_international` | `providerCode` 不是 `i18n`，或 `packageType` 不是 `TRAE_I18N` | 检查是否指向 Trae CN；改用国际版目录 |
 | `trae_platform_unsupported` | 非 Windows | 本插件不支持 macOS/Linux |
@@ -572,8 +602,8 @@ Trae 的聊天请求会收到以下状态码；桥的错误体统一为：
 | --- | --- | --- |
 | `trae_catalog_unknown` | 目录响应形状不认识 | 通常是客户端版本变化；先 `doctor`，不要连续重试 |
 | `trae_catalog_<error_code>` | 云端某个 function 分组返回错误码 | 记录码；检查账号/套餐/区域；稍后重试 |
-| `trae_catalog_strategy_unsupported` | 选了一个当前传输不支持的目录策略 | 默认 `batch`；3.6.38 上 `model_list` 返回 HTTP 400/业务码 4001，不可用，不要手工切换 |
-| `trae_api_<code\|status>` | HTTP 非 2xx 或业务码非 0 | 401/403 看 5.1；429/5xx 稍后重试；3.6.38 的 `model_list` 会得到 `trae_api_4001`（HTTP 400/业务码 4001，不可用） |
+| `trae_catalog_strategy_unsupported` | 选了一个当前传输不支持的目录策略 | 默认 `batch`；3.6.46 / 3.6.38 上 `model_list` 返回 HTTP 400/业务码 4001，不可用，不要手工切换 |
+| `trae_api_<code\|status>` | HTTP 非 2xx 或业务码非 0 | 401/403 看 5.1；429/5xx 稍后重试；3.6.46 / 3.6.38 的 `model_list` 会得到 `trae_api_4001`（HTTP 400/业务码 4001，不可用） |
 | `trae_response_<status>` | 响应不是 JSON | 检查网络/代理；稍后重试 |
 | `trae_origin_unavailable` | 找不到区域主机 | 检查 `product.json` 的 `bootConfig.agent` 或网络环境 |
 | `trae_origin_invalid` | origin 覆盖非法（通常只在测试） | 不要设置非法 override |
@@ -589,8 +619,10 @@ Trae 的聊天请求会收到以下状态码；桥的错误体统一为：
 | `sync_lock_invalid` | 锁文件内容不是合法 `{pid,key}` | 确认没有 Magpie 在跑后删除 `model-sync.lock` |
 | `sync_busy` | 另一个同步持有锁 | 等待；不要并行运行两个宿主 |
 | `trae_credential_cache_unreadable` | `local-credential.json` 读不了 | 备份后删除，下次同步重建 |
-| `trae_credential_self_check_failed` | 新生成的封套自检失败 | 检查 DLL/版本；不要手工写入封套 |
+| `trae_credential_self_check_failed` | 新生成的封套自检失败（evergreen 往返自检或 `localCredential` 自检） | 检查 DLL/版本；不要手工写入封套 |
 | `trae_credential_mode_invalid` | `MAGPIE_TRAE_INTL_CREDENTIAL` 值非法 | 只使用 `native` 或 `plaintext` |
+
+关于 `verified-builds.json`：它只保存公开构建指纹（`version/platform/arch/layout/harness/aiAgent/aadSha256/verifiedAt`），不含 key/salt/AAD 明文/token。文件损坏、未知 schema 版本或任一字段不匹配都会按“未缓存”处理（退回 `evergreen` 重新做目录证明），不需要手工修复；写入是原子操作，写失败不会阻断已完成的证明。删除该文件只会使下次同步重新证明构建，不影响 `managed-models.json` 的撤回日志；不要把它与 CN 插件目录混用或复制。需要强制放弃所有缓存证明时，停止 Magpie 后删除该文件即可。严格模式错误见 5.2。
 
 Windows 上文件被占用/杀毒软件扫描可能导致瞬时失败；重试一次通常恢复。持续失败时不要删除 `managed-models.json`，先备份。
 
@@ -617,7 +649,7 @@ Windows 上文件被占用/杀毒软件扫描可能导致瞬时失败；重试�
 1. `node cli.mjs doctor` 看 `clientRefresh`：
    - `off`：没有安装/没有开启；
    - `installed`：已安装，检查 Trae 是否重启过；
-   - `unsupported`：安装失败或版本不在热刷新允许表（3.6.38 目前属于此类，见 5.3）。
+   - `unsupported`：安装失败或版本不在热刷新允许表（3.6.38 / 3.6.46 目前属于此类，见 5.3）。
 2. 看 `~/.config/magpie-trae-intl/client-refresh-status.json`：
    - 有 `revision` 和 `notifiedAt` 说明 notifier 至少发送过一次；
    - 没有则可能是 `sync-status.json` 没有有效 `revision`（例如 `pending`），或 Trae 窗口未加载完成。
@@ -625,7 +657,7 @@ Windows 上文件被占用/杀毒软件扫描可能导致瞬时失败；重试�
 4. 确认 `sync-status.json` 的 `state` 是 `synced` 或 `disconnected`，且 `revision` 是 64 位小写十六进制；`pending` 不会触发通知。
 5. 兜底：关闭热刷新并执行 `restore-client`，重启 Trae 后手动重新加载窗口。
 
-3.6.20 在热刷新允许表内，但真实客户端里的补丁运行行为未验证；3.6.38 不在热刷新允许表内（窗口前缀运行时未核对），会直接拒绝安装。这部分只能按“可选增强”使用，不能把它当作桥/同步的前置条件。
+3.6.20 在热刷新允许表内，但真实客户端里的补丁运行行为未验证；3.6.38 与 3.6.46 不在热刷新允许表内（窗口前缀运行时未核对），会直接拒绝安装。这部分只能按“可选增强”使用，不能把它当作桥/同步的前置条件。
 
 ---
 
@@ -654,7 +686,8 @@ Windows 上文件被占用/杀毒软件扫描可能导致瞬时失败；重试�
 
 - 本插件：`~/.config/magpie-trae-intl`、`3499`、agent `trae-intl`。
 - CN 插件：`~/.config/magpie-trae`、`3498`、CN agent。
-- 不要复制配置、日志或备份；不要手工把 CN 的模型条目指向本插件端口。
+- CN 参考实现：[`lmy414/magpie-agent-trae`](https://github.com/lmy414/magpie-agent-trae)（作者 [lmy414](https://github.com/lmy414)）；本插件的许可文本亦取自该仓库。
+- 不要复制配置、日志、备份或 `verified-builds.json`；不要手工把 CN 的模型条目指向本插件端口。两者的凭据布局、目录协议与构建指纹互不通用，且本插件不照搬 CN 的主机/路径/协议/常量。
 
 ### 6.4 切换 Trae 账号
 
@@ -677,7 +710,7 @@ Windows 上文件被占用/杀毒软件扫描可能导致瞬时失败；重试�
    然后重启 Trae。
 4. 在 Trae 模型菜单确认条目已消失。
 
-断开时只处理日志中记录的条目：自建未手改 → 删除；接管未手改 → 还原；手改 → 保留并告警。云端已不存在的条目会从日志移除。
+断开时只处理日志中记录的条目：自建未手改 → 删除；接管未手改 → 还原；手改 → 保留并告警。云端已不存在的条目会从日志移除。断开/释放路径**不解析凭据 profile**：即使 Trae 未列白、严格模式开启或缺 DLL，仍会以省略空 `sk` 的重放体和省略未知 SK 的还原体完成撤回，不会因凭据门控卡住。
 
 ### 7.2 卸载
 
@@ -707,6 +740,20 @@ node cli.mjs restore-client
 
 `restore-client` 不需要桥在线；即使插件已经卸载，只要仓库目录还在，仍可运行。
 
+### 7.4 回滚本地安装 / 恢复旧插件状态
+
+本节适用于本地仓库就地加载测试后回滚，或从旧插件 spec 迁移回滚。原则：**先完成撤回，再动插件安装与备份；已撤回的 journal 不能被旧备份覆盖。**
+
+1. 断开接入并等待撤回完成：`node cli.mjs status` 确认 `models=0`/`state=disconnected`，只读核对 Trae 账户目录中不再有 ` · Magpie` 条目。撤回完成前不要删除或覆盖 `~/.config/magpie-trae-intl`。
+2. 移除本地插件：`magpie plugin rm <仓库目录>`（必要时先 `plugin off <仓库目录>`）；确认 `plugins.json` 无本地 spec、3499 未监听。
+3. 恢复先前插件状态：**即使 rm 成功也要做**，否则旧 GitHub spec 不会自动回来。完全退出 Magpie（确认 `magpie.exe`/`magpie-bun.exe` 均不存在），从备份复制回 `plugins.json`、`plugins.json.bak`、`plugins/package.json`、`bun.lock`（若有）、`plugins/node_modules/magpie-agent-trae-intl`、`plugin-loaded.json`；备份里的旧 spec 应保持 `off` 状态。
+4. **配置目录恢复规则**：
+   - 若本测试发生过自动释放或任何同步写入/撤回，**禁止**用备份的旧 `managed-models.json` 覆盖当前 journal（旧备份可能含已从云端删除的 `created` 条目，覆盖会产生孤儿并破坏未来撤回）。保持当前已撤回后的 `managed-models.json`（`entries` 为空、`pending=null`），只按需把 `connection.json` 恢复为测试前的 `{}`，并移除测试产生的 `verified-builds.json`；不要恢复旧 pending `sync-status.json`。
+   - 若整个过程中插件从未加载、无任何云端写入且当前配置与备份一致，才允许整体恢复配置备份。
+   - 若写入失败或撤回未完成，保留当前 `managed-models.json` 与备份，按 5.8/7 排查，不要覆盖。
+5. 重启 Magpie，确认 `magpie plugin` 恢复显示旧插件（`off`）、无 Trae (International) 加载、3499 未监听、Trae 菜单无对应条目、`connection.json` 为 `{}` 或测试前快照。若插件命令本身损坏，停 Magpie 后按步骤 3 恢复。
+6. 全程不要输出 `connection.json`（含 gatewayKey）、`local-credential.json`、`managed-models.json` 的 ak/before、`storage.json` 或含账号信息的日志；只记录版本、布尔值、计数和机器码。
+
 ---
 
 ## 8. 文件与隐私
@@ -716,7 +763,8 @@ node cli.mjs restore-client
 | `~/.config/magpie-trae-intl/connection.json` | Magpie 宿主 | `{version,baseURL,gatewayKey,models}` | **不要分享**，含 gatewayKey |
 | `~/.config/magpie-trae-intl/managed-models.json` | 插件 | 模型 ID、接管前配置、指纹、pending | **不要分享**，可能含加密 ak |
 | `~/.config/magpie-trae-intl/local-credential.json` | 插件 | 用本机 DLL 派生密钥加密的回环标记；不是 Magpie 网关密钥 | **不要分享** |
-| `~/.config/magpie-trae-intl/sync-status.json` | 插件 | 状态、数量、警告、修订号 | 可能含模型 ID；去掉后分享 |
+| `~/.config/magpie-trae-intl/sync-status.json` | 插件 | 状态、数量、警告、修订号、可选 trust | 可能含模型 ID；去掉后分享 |
+| `~/.config/magpie-trae-intl/verified-builds.json` | 插件 | 公开构建指纹（version/platform/arch/layout/harness/aiAgent/aadSha256/verifiedAt），不含 key/salt/AAD 明文/token | 可分享，但仍建议先脱敏 |
 | `~/.config/magpie-trae-intl/client-refresh-status.json` | notifier | revision、窗口数、时间 | 可分享 |
 | `~/.config/magpie-trae-intl/client-backups/<版本>/` | 插件 | Trae 入口原文和 manifest | 不要分发 |
 | `%APPDATA%/Trae/User/globalStorage/storage.json` | Trae | 登录态 | **绝不要分享/复制** |
@@ -746,7 +794,7 @@ node cli.mjs restore-client
 | `trae_platform_unsupported` | 非 Windows |
 | `trae_installation_unavailable` | 找不到安装、`Trae.exe` 或 `product.json` |
 | `trae_product_unreadable` | `product.json` 不可读/不是 JSON |
-| `trae_product_not_international` | `providerCode` 非 `i18n` 或 `packageType` 非 `TRAE_I18N` |
+| `trae_product_not_international` | `providerCode` 非 `i18n`、`packageType` 非 `TRAE_I18N`，或 `applicationName` 存在且非 `trae` |
 
 ### 9.2 会话 / 认证
 
@@ -763,13 +811,15 @@ node cli.mjs restore-client
 
 | 码 | 触发 |
 | --- | --- |
-| `trae_credential_version_unsupported` | `appVersion` 不在 `VERIFIED_BUILDS` |
-| `trae_credential_build_unsupported` | DLL 整文件 SHA-256 或 3.6.38 的 AAD SHA-256 不匹配 |
-| `trae_credential_profile_unknown` | DLL 标记/前缀不唯一或不完整，或 3.6.38 的 AAD 立即数模式不唯一/非 10 位十进制数字 |
+| `trae_credential_version_unsupported` | `appVersion` 不在 `VERIFIED_BUILDS`，且严格模式开启或版本不匹配 `^3\.6\.\d+$`（缓存前拒绝） |
+| `trae_credential_build_unsupported` | 白名单命中时 DLL 整文件 SHA-256 或 3.6.46 / 3.6.38 的 AAD SHA-256 不匹配（不回退缓存/evergreen） |
+| `trae_credential_profile_unknown` | DLL 标记/前缀不唯一或不完整；AAD 立即数不唯一/非 10 位数字；evergreen 双候选 AAD 冲突或零候选 |
+| `trae_credential_key_unverified` | evergreen 目录证明中所有 `ak` 都无法解密（或 `requirePlaintext` 不匹配）；零写入 |
+| `trae_credential_empty_catalog_unverified` | 目录无可用 `ak`，且未允许 provisional 或布局非 `dual-dll` |
 | `trae_credential_input_invalid` | 编码输入不是字符串或 nonce 非 12 字节 |
 | `trae_credential_invalid` | 封套 base64/长度/GCM 校验失败 |
 | `trae_credential_cache_unreadable` | `local-credential.json` 读取/解析失败 |
-| `trae_credential_self_check_failed` | 新封套自检失败 |
+| `trae_credential_self_check_failed` | evergreen 往返自检或新封套自检失败 |
 | `trae_credential_unavailable` | `native` 模式无法派生 profile |
 | `trae_credential_mode_invalid` | `MAGPIE_TRAE_INTL_CREDENTIAL` 不是 `native`/`plaintext` |
 
@@ -794,7 +844,7 @@ node cli.mjs restore-client
 | --- | --- |
 | `sync_file_unreadable` | 状态/连接文件读取或解析失败 |
 | `sync_status_unavailable` | health 读不到/损坏 `sync-status.json`，按 `pending` 展示 |
-| `sync_file_unwritable` | 写配置目录失败 |
+| `sync_file_unwritable` | 写配置目录失败（也用于 `verified-builds.json` 写入失败；目录证明成功后写缓存失败会被吞掉，不阻断同步） |
 | `sync_lock_invalid` | 锁文件内容非法 |
 | `sync_busy` | 锁被活进程持有 |
 | `sync_state_version_unknown` | 日志版本不在 `[1,2]` |
@@ -824,7 +874,7 @@ node cli.mjs restore-client
 | `trae_bridge_port_invalid` | 端口不是 1..65535 的整数 |
 | `local_auth_invalid` | 桥收到错误的回环标记（HTTP 401，出现在 health 的 `lastRejection`） |
 | `trae_client_not_installed` | 找不到 Trae 安装或 `out/main.js` |
-| `trae_client_refresh_build_unsupported` | `out/main.js` 哈希/版本不在热刷新允许表（3.6.38 当前不在表内） |
+| `trae_client_refresh_build_unsupported` | `out/main.js` 哈希/版本不在热刷新允许表（3.6.38 / 3.6.46 当前不在表内） |
 | `trae_client_refresh_backup_invalid` | 备份文件哈希不匹配 |
 | `trae_client_refresh_write_failed` | 写客户端文件失败 |
 | `trae_client_refresh_install_failed` | 补丁安装的兜底错误码 |

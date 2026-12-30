@@ -35,13 +35,14 @@ const FORBIDDEN_EXACT = new Set([
   '.gitignore', '.npmignore', 'package-lock.json', 'bun.lock', 'pnpm-lock.yaml',
   'connection.json', 'managed-models.json', 'sync-status.json',
   'client-refresh-status.json', 'local-credential.json', 'model-sync.lock',
+  'verified-builds.json',
   '.env', '.env.local', '.env.development', '.env.production',
 ]);
 const FORBIDDEN_NAME = /(?:\.(?:bak|backup|orig|original|tmp|temp|log|tgz|pem|key|p12|pfx)$|\.local\.json$|\.original\.[^/]+$|\.tmp\.|(?:^|\/)\.env(?:\.|$))/i;
 
 const problems = [];
 
-if (pkg.name !== 'magpie-agent-trae-intl' || pkg.version !== '0.1.1') {
+if (pkg.name !== 'magpie-agent-trae-intl' || pkg.version !== '0.2.0') {
   problems.push(`unexpected package identity ${pkg.name}@${pkg.version}`);
 }
 if (pkg.private === true) problems.push('package.json must stay publishable (private !== true)');

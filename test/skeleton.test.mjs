@@ -20,10 +20,15 @@ const { agent, connect } = await import('../trae.agent.js');
 
 test('package identity and entry points are fixed', () => {
   assert.equal(pkg.name, 'magpie-agent-trae-intl');
-  assert.equal(pkg.version, '0.1.1');
+  assert.equal(pkg.version, '0.2.0');
   assert.equal(pkg.type, 'module');
   assert.equal(pkg.main, './index.mjs');
-  assert.equal(pkg.license, 'MIT');
+  assert.equal(pkg.license, 'LicenseRef-MITNC-1.0');
+  const licenseText = read('LICENSE').replace(/\r\n/g, '\n');
+  assert.match(licenseText, /^MIT \+ NO CLAUDE License \(MITNC-1\.0\)\nSPDX-License-Identifier: LicenseRef-MITNC-1\.0\n/);
+  assert.match(licenseText, /^Copyright \(c\) 2026 magpie-agent-trae-intl contributors\n/m);
+  assert.match(licenseText, /Copyright \(c\) 2026 Mirror \(Emao Studio\)\n/);
+  assert.match(licenseText, /2\. NO CLAUDE EXCLUSION AND RESERVATION OF RIGHTS\./);
   assert.equal(pkg.engines.node, '>=20');
   assert.equal(pkg.bin['magpie-trae-intl'], './cli.mjs');
   assert.equal(constants.PRODUCT.name, pkg.name);
@@ -77,7 +82,7 @@ test('src modules expose the documented surface', async () => {
   const expected = {
     '../src/paths.mjs': ['resolvePaths', 'resolveAppDir', 'readProduct', 'ensureConfigDir'],
     '../src/session.mjs': ['readSession', 'buildHeaders'],
-    '../src/credential.mjs': ['readNativeCredentialProfile', 'encodeCredential', 'decodeCredential', 'localCredential', 'credentialMode'],
+    '../src/credential.mjs': ['readNativeCredentialProfile', 'encodeCredential', 'decodeCredential', 'localCredential', 'credentialMode', 'verifyCredentialProfileAgainstCatalog', 'recordVerifiedBuild'],
     '../src/api.mjs': ['TraeAPI', 'resolveOrigin'],
     '../src/state.mjs': ['syncPaths', 'readJson', 'writeJsonAtomic', 'withLock'],
     '../src/sync.mjs': ['syncModels', 'startModelSync', 'modelRequest'],
@@ -96,12 +101,13 @@ test('src modules expose the documented surface', async () => {
 
 test('build allowlists are 64-char lowercase hex and fail closed by omission', async () => {
   const { MAIN_SHA256 } = await import('../src/client-refresh.mjs');
-  // Credential and hot-refresh allowlists are separate: 3.6.38 is
+  // Credential and hot-refresh allowlists are separate: 3.6.38 and 3.6.46 are
   // credential-supported but not exposed for client-refresh writes yet.
   assert.deepEqual(Object.keys(MAIN_SHA256).sort(), ['3.6.20']);
   assert.equal(Object.hasOwn(MAIN_SHA256, '3.6.38'), false);
+  assert.equal(Object.hasOwn(MAIN_SHA256, '3.6.46'), false);
   for (const digest of Object.values(MAIN_SHA256)) assert.match(digest, /^[a-f0-9]{64}$/);
-  assert.deepEqual(Object.keys(constants.VERIFIED_BUILDS).sort(), ['3.6.20', '3.6.38']);
+  assert.deepEqual(Object.keys(constants.VERIFIED_BUILDS).sort(), ['3.6.20', '3.6.38', '3.6.46']);
 
   const dual = constants.VERIFIED_BUILDS['3.6.20'];
   assert.equal(dual.layout, 'dual-dll');
@@ -112,14 +118,16 @@ test('build allowlists are 64-char lowercase hex and fail closed by omission', a
   assert.equal(Number.isInteger(dual.mainJsSize) && dual.mainJsSize > 0, true);
   assert.equal(Object.hasOwn(dual, 'aadSha256'), false);
 
-  const harnessOnly = constants.VERIFIED_BUILDS['3.6.38'];
-  assert.equal(harnessOnly.layout, 'harness-only');
-  assert.equal(harnessOnly.layout, constants.CREDENTIAL_LAYOUT.harnessOnly);
-  assert.match(harnessOnly.harness, /^[a-f0-9]{64}$/);
-  assert.equal(Object.hasOwn(harnessOnly, 'aiAgent'), false);
-  assert.match(harnessOnly.aadSha256, /^[a-f0-9]{64}$/);
-  assert.match(harnessOnly.mainJs, /^[a-f0-9]{64}$/);
-  assert.equal(Number.isInteger(harnessOnly.mainJsSize) && harnessOnly.mainJsSize > 0, true);
+  for (const version of ['3.6.38', '3.6.46']) {
+    const harnessOnly = constants.VERIFIED_BUILDS[version];
+    assert.equal(harnessOnly.layout, 'harness-only');
+    assert.equal(harnessOnly.layout, constants.CREDENTIAL_LAYOUT.harnessOnly);
+    assert.match(harnessOnly.harness, /^[a-f0-9]{64}$/);
+    assert.equal(Object.hasOwn(harnessOnly, 'aiAgent'), false);
+    assert.match(harnessOnly.aadSha256, /^[a-f0-9]{64}$/);
+    assert.match(harnessOnly.mainJs, /^[a-f0-9]{64}$/);
+    assert.equal(Number.isInteger(harnessOnly.mainJsSize) && harnessOnly.mainJsSize > 0, true);
+  }
 
   for (const [version, build] of Object.entries(constants.VERIFIED_BUILDS)) {
     assert.match(build.harness, /^[a-f0-9]{64}$/);
@@ -131,6 +139,7 @@ test('build allowlists are 64-char lowercase hex and fail closed by omission', a
   }
   assert.equal(MAIN_SHA256['3.6.20'], dual.mainJs);
   assert.equal(Object.hasOwn(constants.MAIN_SHA256_TABLE, '3.6.38'), false);
+  assert.equal(Object.hasOwn(constants.MAIN_SHA256_TABLE, '3.6.46'), false);
   assert.equal(constants.AAD_INSTRUCTION_PATTERN.leadingDigitBytes
     + constants.AAD_INSTRUCTION_PATTERN.trailingDigitBytes, constants.CRYPTO.aadBytes);
   assert.equal(constants.AAD_INSTRUCTION_PATTERN.totalBytes, 22);
@@ -139,6 +148,22 @@ test('build allowlists are 64-char lowercase hex and fail closed by omission', a
   assert.equal(constants.CRYPTO.nonceBytes, 12);
   assert.equal(constants.CRYPTO.tagBytes, 16);
   assert.equal(constants.CRYPTO.aadBytes, 10);
+
+  assert.deepEqual(constants.CREDENTIAL_TRUST, {
+    verified: 'verified',
+    cached: 'cached',
+    evergreen: 'evergreen',
+    cryptographicallyVerified: 'cryptographically_verified',
+    emptyCatalogProvisional: 'empty_catalog_provisional',
+  });
+  assert.equal(constants.CREDENTIAL_EVERGREEN_PATTERN, '^3\\.6\\.\\d+$');
+  assert.equal(constants.BUILD_CACHE_VERSION, 1);
+  assert.equal(constants.ENV.strictBuildGuard, 'MAGPIE_TRAE_INTL_STRICT_BUILD_GUARD');
+  assert.equal(constants.ENV.allowUnverifiedEmptyCatalog, 'MAGPIE_TRAE_INTL_ALLOW_UNVERIFIED_EMPTY_CATALOG');
+  assert.equal(constants.ENV.port, 'MAGPIE_TRAE_INTL_PORT');
+  assert.equal(constants.ENV.credentialMode, 'MAGPIE_TRAE_INTL_CREDENTIAL');
+  assert.equal(constants.ENV.clientRefresh, 'MAGPIE_TRAE_INTL_CLIENT_REFRESH');
+  assert.equal(constants.ENV.appOverride, 'MAGPIE_TRAE_INTL_APP');
 });
 
 test('refresh notifier channel matches the client contract', () => {

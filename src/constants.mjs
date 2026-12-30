@@ -6,15 +6,15 @@
 //     copy so it has zero imports; a test asserts the copies agree).
 //   - Values are either fixed product decisions, or facts verified read-only
 //     against the installed Trae International 3.6.20 (dual-DLL credential
-//     layout) and 3.6.38 (harness-only credential layout) clients and the
-//     Magpie host during development.
+//     layout), 3.6.38 and 3.6.46 (harness-only credential layout) clients and
+//     the Magpie host during development.
 //   - Never add credentials, tokens, account ids, device ids or absolute paths.
 //     Host names and build hashes are public build fingerprints.
 
 /** Package identity. `test/skeleton.test.mjs` asserts this equals package.json. */
 export const PRODUCT = Object.freeze({
   name: 'magpie-agent-trae-intl',
-  version: '0.1.1',
+  version: '0.2.0',
 });
 
 /** Magpie host contract: lowercase id, safe characters only. */
@@ -46,8 +46,8 @@ export const STATE_VERSION = 2;
 export const CREDENTIAL_FORMAT = 2;
 
 /**
- * Trae cloud API surface, verified against Trae International 3.6.20 and
- * 3.6.38 (measured on 3.6.38: the default batch body still answers 200 while
+ * Trae cloud API surface, verified against Trae International 3.6.20, 3.6.38
+ * and 3.6.46 (measured: the default batch body still answers 200 while
  * model_list answers 400 with code 4001).
  */
 export const API_PREFIX = '/api/ide/v1';
@@ -167,9 +167,9 @@ export const MODEL_DEFAULTS = Object.freeze({
 
 /**
  * Hot-refresh channels observed in the international client (3.6.20). The
- * 3.6.38 out/main.js still ends with a single sourceMappingURL anchor, but it
- * is not in MAIN_SHA256_TABLE: the notifier's literal `windowUrlPrefix` has not
- * been confirmed against 3.6.38's runtime window URLs.
+ * 3.6.38 and 3.6.46 out/main.js still end with a single sourceMappingURL anchor,
+ * but they are not in MAIN_SHA256_TABLE: the notifier's literal
+ * `windowUrlPrefix` has not been confirmed against their runtime window URLs.
  */
 export const HOT_REFRESH = Object.freeze({
   mainToRenderer: 'vscode:main::sandbox-icubeModelManagementChange',
@@ -180,7 +180,7 @@ export const HOT_REFRESH = Object.freeze({
 /**
  * Paths inside the installation, relative to `resources/app`.
  * 3.6.20 (dual-dll) ships both `modules/ai-agent/harness.dll` and
- * `modules/ai-agent/ai_agent.dll`; 3.6.38 (harness-only) ships only
+ * `modules/ai-agent/ai_agent.dll`; 3.6.38 and 3.6.46 (harness-only) ship only
  * `modules/ai-agent/harness.dll`.
  */
 export const CLIENT_LAYOUT = Object.freeze({
@@ -201,6 +201,34 @@ export const CREDENTIAL_LAYOUT = Object.freeze({
 });
 
 /**
+ * Credential profile trust states.
+ * - `verified`: exact build hash/AAD allowlist hit (VERIFIED_BUILDS).
+ * - `cached`: evergreen structure matched a `verified-builds.json` entry.
+ * - `evergreen`: structural derivation only; must be proved against the
+ *   account catalog (an existing `ak`) before any cloud write.
+ * - `cryptographically_verified`: an evergreen profile proved by decrypting a
+ *   catalog `ak` (or the first self-created model's read-back).
+ * - `empty_catalog_provisional`: dual-dll only, explicitly allowed when the
+ *   account catalog has no `ak`; upgraded after the first add read-back.
+ */
+export const CREDENTIAL_TRUST = Object.freeze({
+  verified: 'verified',
+  cached: 'cached',
+  evergreen: 'evergreen',
+  cryptographicallyVerified: 'cryptographically_verified',
+  emptyCatalogProvisional: 'empty_catalog_provisional',
+});
+
+/**
+ * Evergreen structural channel version shape: unlisted `3.6.x` builds only.
+ * Exact allowlist entries are always checked first and never fall back here.
+ */
+export const CREDENTIAL_EVERGREEN_PATTERN = '^3\\.6\\.\\d+$';
+
+/** Public build-fingerprint cache (`verified-builds.json`) schema version. */
+export const BUILD_CACHE_VERSION = 1;
+
+/**
  * Generic byte shape of the harness-only AAD immediate instruction pair:
  *   48 B8 <8 ASCII decimal digits> 48 89 44 24 20 66 C7 44 24 28 <2 ASCII decimal digits>
  * These are fixed instruction bytes only, never the real AAD digits: the AAD
@@ -219,14 +247,19 @@ export const AAD_INSTRUCTION_PATTERN = Object.freeze({
 
 /**
  * Credential allowlist, measured read-only on the reference machine for the
- * installed 3.6.20 and 3.6.38 clients. Every entry declares its credential
+ * installed 3.6.20, 3.6.38 and 3.6.46 clients. Every entry declares its credential
  * layout: `dual-dll` (3.6.20: harness.dll + ai_agent.dll, AAD in the ai_agent
- * prefix) or `harness-only` (3.6.38: harness.dll only, AAD extracted from the
- * instruction pattern and checked against `aadSha256`). A build not listed here
- * fails closed: the plugin never patches an unverified client and never derives
- * key material from unverified DLLs. New builds must be re-measured, not
- * guessed. `mainJs`/`mainJsSize` are measured reference metadata only; they do
- * not grant hot-refresh installation (see MAIN_SHA256_TABLE).
+ * prefix) or `harness-only` (3.6.38 / 3.6.46: harness.dll only, AAD extracted
+ * from the instruction pattern and checked against `aadSha256`). A build listed
+ * here is always checked by exact whole-file SHA-256 and AAD digest; any
+ * mismatch fails closed with `trae_credential_build_unsupported` and never falls
+ * back to the evergreen channel or the disk cache.
+ *
+ * Unlisted `3.6.x` builds can use the evergreen structural channel when
+ * `MAGPIE_TRAE_INTL_STRICT_BUILD_GUARD` is not `1`: structure uniqueness is
+ * checked and the profile must be proved against an existing catalog `ak`
+ * before any cloud write. `mainJs`/`mainJsSize` are measured reference metadata
+ * only; they do not grant hot-refresh installation (see MAIN_SHA256_TABLE).
  */
 export const VERIFIED_BUILDS = Object.freeze({
   '3.6.20': Object.freeze({
@@ -243,19 +276,27 @@ export const VERIFIED_BUILDS = Object.freeze({
     mainJs: 'bb31ae30e38604178bde4d86e71322afae634e184678d450491f298551794846',
     mainJsSize: 4068418,
   }),
+  '3.6.46': Object.freeze({
+    layout: CREDENTIAL_LAYOUT.harnessOnly,
+    harness: 'b4f0655211312b61ec0ba9d0322478dd4d9e6336240bace5679cfe72272455b7',
+    aadSha256: '20d4fe339ed0da89fa13f3525547bb98a14504a43f4786c4d0bf6758d2c10bf6',
+    mainJs: '25f971ec117d29e313b189db5a778e0b4913f0486227e872334b8d4135abd683',
+    mainJsSize: 4437842,
+  }),
 });
 
 /**
  * Hot-refresh main.js allowlist (`MAIN_SHA256` in src/client-refresh.mjs).
- * Deliberately independent from VERIFIED_BUILDS (credential allowlist): a
- * credential-supported version is not automatically allowed to have its
- * `out/main.js` patched. Only builds whose refresh runtime path has been
- * verified belong here. 3.6.38 stays out until that verification: its
- * `out/main.js` has no literal `vscode-file://vscode-app/` window URL prefix
- * for the notifier (only a slash-less origin string and a URI construction with
- * authority `vscode-app`), and runtime URL matching is unverified. 3.6.20 is
- * the only build with observed refresh channel/payload evidence; its patch is
- * still off by default and has not been run inside a real client.
+ * Deliberately independent from VERIFIED_BUILDS (credential allowlist) and from
+ * the evergreen credential channel: a credential-supported or evergreen version
+ * is not automatically allowed to have its `out/main.js` patched. Only builds
+ * whose refresh runtime path has been verified belong here. 3.6.38 and 3.6.46
+ * stay out until that verification: their `out/main.js` has no literal
+ * `vscode-file://vscode-app/` window URL prefix for the notifier (only a
+ * slash-less origin string and a URI construction with authority `vscode-app`),
+ * and runtime URL matching is unverified. 3.6.20 is the only build with observed
+ * refresh channel/payload evidence; its patch is still off by default and has
+ * not been run inside a real client.
  */
 export const MAIN_SHA256_TABLE = Object.freeze({
   '3.6.20': VERIFIED_BUILDS['3.6.20'].mainJs,
@@ -263,7 +304,7 @@ export const MAIN_SHA256_TABLE = Object.freeze({
 
 /**
  * Byte markers used to locate the raw key material inside the DLLs.
- * `harness` applies to both layouts (3.6.20 and 3.6.38 harness.dll);
+ * `harness` applies to both layouts (3.6.20, 3.6.38 and 3.6.46 harness.dll);
  * `aiAgent` is used only by the 3.6.20 dual-DLL layout. The harness-only AAD
  * is located through AAD_INSTRUCTION_PATTERN instead.
  */
@@ -316,4 +357,6 @@ export const ENV = Object.freeze({
   credentialMode: 'MAGPIE_TRAE_INTL_CREDENTIAL',
   clientRefresh: 'MAGPIE_TRAE_INTL_CLIENT_REFRESH',
   appOverride: 'MAGPIE_TRAE_INTL_APP',
+  strictBuildGuard: 'MAGPIE_TRAE_INTL_STRICT_BUILD_GUARD',
+  allowUnverifiedEmptyCatalog: 'MAGPIE_TRAE_INTL_ALLOW_UNVERIFIED_EMPTY_CATALOG',
 });

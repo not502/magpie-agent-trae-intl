@@ -8,12 +8,14 @@ import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
+import vm from 'node:vm';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createBridge } from '../src/bridge.mjs';
-import { BRIDGE_NAME, ENV, LOCAL_TOKEN } from '../src/constants.mjs';
-import { createTempDir, writeJson } from './helpers/temp.mjs';
+import { BRIDGE_NAME, CREDENTIAL_TRUST, ENV, LOCAL_TOKEN, STATUS_STATES } from '../src/constants.mjs';
+import { createTempDir, exists, writeJson } from './helpers/temp.mjs';
 import { closeServer, listen } from './helpers/http.mjs';
+import { AAD, HARNESS_MARKER, KEY_HEX, SALT_HEX, harnessOnlyBytes } from './helpers/dll.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const CLI = path.join(ROOT, 'cli.mjs');
@@ -24,9 +26,14 @@ const CLI = path.join(ROOT, 'cli.mjs');
  */
 function runCli(args, options = {}) {
   return new Promise((resolve) => {
+    const env = { ...process.env };
+    for (const [key, value] of Object.entries(options.env ?? {})) {
+      if (value === undefined) delete env[key];
+      else env[key] = value;
+    }
     const child = spawn(process.execPath, [CLI, ...args], {
       cwd: ROOT,
-      env: { ...process.env, ...(options.env ?? {}) },
+      env,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -231,4 +238,133 @@ test('doctor keeps the hot-refresh allowlist separate from the credential allowl
     assert.equal(report.session.deviceKeys, 0, version);
     assertNoSecrets(result);
   }
+});
+
+/** Build a temporary install with Trae.exe, product.json and a synthetic harness.dll. */
+function evergreenInstall(t, version = '3.6.99') {
+  const installDir = createTempDir(t, 'cli-evergreen');
+  const appDir = path.join(installDir, 'resources', 'app');
+  const moduleDir = path.join(appDir, 'modules', 'ai-agent');
+  fs.mkdirSync(moduleDir, { recursive: true });
+  fs.writeFileSync(path.join(installDir, 'Trae.exe'), 'test-only-exe');
+  writeJson(path.join(appDir, 'product.json'), {
+    applicationName: 'trae',
+    providerCode: 'i18n',
+    packageType: 'TRAE_I18N',
+    appVersion: version,
+  });
+  fs.writeFileSync(
+    path.join(moduleDir, 'harness.dll'),
+    harnessOnlyBytes(`${KEY_HEX}${SALT_HEX}`, HARNESS_MARKER, { aad: AAD }),
+  );
+  return installDir;
+}
+
+test('doctor reports evergreen and strict credential fields for an unlisted build', async (t) => {
+  const home = createTempDir(t, 'cli-home');
+  const installDir = evergreenInstall(t);
+  const env = {
+    USERPROFILE: home,
+    HOME: home,
+    APPDATA: home,
+    LOCALAPPDATA: home,
+    [ENV.appOverride]: installDir,
+    [ENV.strictBuildGuard]: undefined,
+  };
+  const open = await runCli(['doctor'], { env });
+  assert.equal(open.timedOut, false);
+  assert.equal(open.code, 0);
+  assert.equal(open.stderr, '');
+  const report = JSON.parse(open.stdout);
+  assert.equal(report.product.appVersion, '3.6.99');
+  assert.equal(report.credential.buildAllowed, false);
+  assert.equal(report.credential.profileAvailable, true);
+  assert.equal(report.credential.profileTrust, 'evergreen');
+  assert.equal(report.credential.layout, 'harness-only');
+  assert.equal(report.credential.strictBuildGuard, false);
+  assert.equal(report.credential.profileCode, null);
+  assert.equal(report.clientRefresh, 'unsupported');
+  assert.equal(open.stdout.includes(installDir), false);
+  assertNoSecrets(open);
+
+  const strict = await runCli(['doctor'], {
+    env: { ...env, [ENV.strictBuildGuard]: '1' },
+  });
+  assert.equal(strict.timedOut, false);
+  assert.equal(strict.code, 0);
+  assert.equal(strict.stderr, '');
+  const strictReport = JSON.parse(strict.stdout);
+  assert.equal(strictReport.product.appVersion, '3.6.99');
+  assert.equal(strictReport.credential.buildAllowed, false);
+  assert.equal(strictReport.credential.profileAvailable, false);
+  assert.equal(strictReport.credential.profileTrust, null);
+  assert.equal(strictReport.credential.layout, null);
+  assert.equal(strictReport.credential.strictBuildGuard, true);
+  assert.equal(strictReport.credential.profileCode, 'trae_credential_version_unsupported');
+  assert.equal(strict.stdout.includes(installDir), false);
+  assertNoSecrets(strict);
+});
+
+test('cli sync failure only prints the machine code and does not rewrite status', async (t) => {
+  const home = createTempDir(t, 'cli-home');
+  writeJson(path.join(home, '.config', 'magpie-trae-intl', 'connection.json'), connection([
+    { id: 'model-a', name: 'Model A' },
+  ]));
+  const result = await runCli(['sync'], {
+    env: {
+      USERPROFILE: home,
+      HOME: home,
+      APPDATA: home,
+      LOCALAPPDATA: home,
+      [ENV.appOverride]: undefined,
+      [ENV.port]: '1',
+    },
+  });
+  assert.equal(result.timedOut, false);
+  assert.equal(result.code, 1);
+  assert.equal(result.stderr, '');
+  const payload = JSON.parse(result.stdout);
+  assert.equal(typeof payload.error, 'string');
+  assert.match(payload.error, /^[a-z][a-z0-9_]*$/);
+  assert.equal(
+    exists(path.join(home, '.config', 'magpie-trae-intl', 'sync-status.json')),
+    false,
+  );
+  assertNoSecrets(result);
+});
+
+test('cli sync sanitizer forwards only whitelisted trust values', () => {
+  const source = fs.readFileSync(CLI, 'utf8');
+  const start = source.indexOf('function sanitizeWarnings');
+  const end = source.indexOf('async function commandSync');
+  assert.equal(start >= 0 && end > start, true);
+  const context = {
+    STATUS_STATES,
+    SHA256: /^[a-f0-9]{64}$/,
+    CREDENTIAL_TRUST_VALUES: new Set(Object.values(CREDENTIAL_TRUST)),
+    Number,
+  };
+  vm.runInNewContext(
+    `${source.slice(start, end)}; globalThis.sanitizeSyncResult = sanitizeSyncResult;`,
+    context,
+  );
+  const base = {
+    state: 'synced',
+    models: 2,
+    warnings: [],
+    revision: 'a'.repeat(64),
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    origin: 'core-normal.trae.ai',
+  };
+  for (const trust of Object.values(CREDENTIAL_TRUST)) {
+    const sanitized = context.sanitizeSyncResult({ ...base, trust });
+    assert.equal(sanitized.trust, trust);
+  }
+  for (const trust of ['bogus', 'VERIFIED', '', 42, null]) {
+    const sanitized = context.sanitizeSyncResult({ ...base, trust });
+    assert.equal(Object.hasOwn(sanitized, 'trust'), false, String(trust));
+  }
+  const clean = context.sanitizeSyncResult(base);
+  assert.equal(Object.hasOwn(clean, 'trust'), false);
+  assert.deepEqual(JSON.parse(JSON.stringify(clean)), base);
 });

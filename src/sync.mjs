@@ -5,21 +5,30 @@
 
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   API_METHODS,
   CREDENTIAL_FORMAT,
+  CREDENTIAL_TRUST,
   DEFAULT_PORT,
   ENV,
   LIMITS,
+  LOCAL_TOKEN,
   MODEL_DEFAULTS,
   PROVIDER,
   REASONING_PARAMETER,
   STATE_VERSION,
 } from './constants.mjs';
 import { TraeAPI } from './api.mjs';
-import { credentialMode, encodeCredential, localCredential, readNativeCredentialProfile } from './credential.mjs';
+import {
+  credentialMode,
+  encodeCredential,
+  localCredential,
+  readNativeCredentialProfile,
+  verifyCredentialProfileAgainstCatalog,
+} from './credential.mjs';
 import { readProduct, resolveAppDir } from './paths.mjs';
 import { readSession } from './session.mjs';
 import { readJson, syncPaths, withLock, writeJsonAtomic } from './state.mjs';
@@ -77,13 +86,22 @@ import { readJson, syncPaths, withLock, writeJsonAtomic } from './state.mjs';
  * @property {string} revision       64-char lowercase hex; `''` only on the early disconnected return.
  * @property {string} updatedAt      ISO timestamp.
  * @property {string} [origin]       Host only (no scheme credentials, no key).
+ * @property {'verified'|'cached'|'cryptographically_verified'|'empty_catalog_provisional'} [trust]
+ *   Added only when the native credential profile was actually verified in this
+ *   pass (omitted for custom credentialFactory, plaintext mode and disconnects).
+ *   Sync only ever emits these four values; the `/health` and CLI sanitizers
+ *   accept the full `CREDENTIAL_TRUST` enum (including `evergreen`) as a
+ *   tolerant whitelist for legacy/foreign status files.
  */
 
 /**
  * @typedef {object} SyncOptions
  * @property {import('./state.mjs').SyncPaths} [paths]
- * @property {() => (import('./api.mjs').TraeAPI|Promise<import('./api.mjs').TraeAPI>)} [apiFactory]
+ * @property {(context?: {encodeEmptySecret: () => string}) => (import('./api.mjs').TraeAPI|Promise<import('./api.mjs').TraeAPI>)} [apiFactory]
  * @property {(file: string, options?: object) => (string|Promise<string>)} [credentialFactory]
+ * @property {() => import('./credential.mjs').CredentialProfile} [profileFactory] Lazy credential profile resolver; defaults to readNativeCredentialProfile with the sync cache path.
+ * @property {boolean} [strictBuildGuard] Explicit strict guard override (default reads ENV).
+ * @property {boolean} [allowUnverifiedEmptyCatalog] Allow dual-dll provisional writes on an empty catalog (default reads ENV).
  * @property {number} [port]                 Bridge port; default DEFAULT_PORT.
  * @property {string} [endpoint]             Override the derived chat endpoint (tests only).
  * @property {number} [interval]             startModelSync polling interval.
@@ -344,6 +362,19 @@ export async function syncModels(options = {}) {
     : DEFAULT_PORT;
   const port = Number.isInteger(options.port) ? options.port : fallbackPort;
   const catalog = options.catalog ?? 'batch';
+  const verifiedBuildsFile = typeof paths.verifiedBuilds === 'string' && paths.verifiedBuilds
+    ? paths.verifiedBuilds
+    : path.join(path.dirname(paths.state), 'verified-builds.json');
+  const customCredential = typeof options.credentialFactory === 'function';
+  const profileOptions = { cacheFile: verifiedBuildsFile };
+  if (options.strictBuildGuard !== undefined) profileOptions.strictBuildGuard = options.strictBuildGuard;
+  const profileFactory = options.profileFactory
+    ?? (() => readNativeCredentialProfile(profileOptions));
+  let resolvedProfile;
+  const currentProfile = () => {
+    if (resolvedProfile === undefined) resolvedProfile = profileFactory();
+    return resolvedProfile;
+  };
   // Production wiring: the journal records credentialFormat 2, which claims
   // that the AK *and* the otherwise-empty SK are native envelopes, so add and
   // update calls must actually encode the empty SK. Plaintext mode keeps the
@@ -351,17 +382,25 @@ export async function syncModels(options = {}) {
   let emptySecret;
   const encodeEmptySecret = () => {
     if (emptySecret === undefined) {
-      emptySecret = credentialMode() === 'native'
-        ? encodeCredential('', readNativeCredentialProfile())
+      emptySecret = mode === 'native'
+        ? encodeCredential('', currentProfile())
         : '';
     }
     return emptySecret;
   };
-  const apiFactory = options.apiFactory ?? (async () => {
+  let mode;
+  const apiFactory = options.apiFactory ?? (async ({ encodeEmptySecret: encoder } = {}) => {
     const product = readProduct(resolveAppDir().appDir);
-    return new TraeAPI(readSession({ product }), { product, catalog, encodeEmptySecret });
+    return new TraeAPI(readSession({ product }), {
+      product,
+      catalog,
+      encodeEmptySecret: encoder ?? encodeEmptySecret,
+    });
   });
-  const credentialFactory = options.credentialFactory ?? localCredential;
+  const credentialFactory = options.credentialFactory
+    ?? ((file) => localCredential(file, mode === 'native'
+      ? { mode, profile: currentProfile() }
+      : { mode }));
 
   return withLock(paths.lock, async () => {
     const control = readJson(paths.control, null);
@@ -381,10 +420,29 @@ export async function syncModels(options = {}) {
       };
     }
 
-    const api = await apiFactory();
+    mode = credentialMode();
+    const api = await apiFactory({ encodeEmptySecret });
     if (state && state.account !== api.session.account) throw failure('trae_account_changed');
 
     let remote = await api.list({ strategy: catalog });
+    // Prove the native credential before creating/upgrading the journal or
+    // issuing any cloud write. Verified/cached profiles pass directly; an
+    // evergreen profile must decrypt an existing catalog `ak` first. Failures
+    // leave the journal untouched and perform zero cloud writes.
+    let trust;
+    let provisional = false;
+    if (connected && mode === 'native' && !customCredential) {
+      const allowEmpty = options.allowUnverifiedEmptyCatalog !== undefined
+        ? options.allowUnverifiedEmptyCatalog === true
+        : process.env[ENV.allowUnverifiedEmptyCatalog] === '1';
+      const verification = verifyCredentialProfileAgainstCatalog(currentProfile(), remote, {
+        allowEmpty,
+        cacheFile: verifiedBuildsFile,
+      });
+      resolvedProfile = verification.profile;
+      trust = verification.trust;
+      provisional = verification.provisional === true;
+    }
     let dirty = false;
     if (!state) {
       state = { version: STATE_VERSION, account: api.session.account, entries: {}, pending: null };
@@ -416,7 +474,7 @@ export async function syncModels(options = {}) {
       || `http://127.0.0.1:${port}/v1/chat/completions`;
     const ak = connected ? await credentialFactory(paths.credential) : undefined;
     const desired = connected ? control.models.map((model) => modelRequest(model, endpoint, ak)) : [];
-    const format = credentialMode() === 'native' ? CREDENTIAL_FORMAT : 0;
+    const format = mode === 'native' ? CREDENTIAL_FORMAT : 0;
     const active = new Set(desired.map((request) => request.model_name));
     const warnings = [];
 
@@ -480,10 +538,20 @@ export async function syncModels(options = {}) {
       if (!applied && fingerprint(entry) !== fingerprint(pending.before)) {
         throw failure('trae_pending_model_edited');
       }
-      // SK is not returned by the catalog, so a format-repair replay is always
-      // issued; the write is idempotent and proves the credential format.
-      if (!applied || pending.credentialFormat === CREDENTIAL_FORMAT) {
-        await api.call(API_METHODS.update, expected);
+      // Connected passes still replay a lost format-repair response (the empty
+      // SK is encoded by TraeAPI; the write is idempotent). A disconnected pass
+      // withdraws journal entries without resolving any credential profile: it
+      // only replays an unapplied update and omits an empty `sk` field so
+      // TraeAPI.call never invokes encodeEmptySecret. A non-empty original SK
+      // is preserved verbatim.
+      const formatRepair = connected && pending.credentialFormat === CREDENTIAL_FORMAT;
+      if (!applied || formatRepair) {
+        let replayBody = expected;
+        if (!connected && expected.sk === '') {
+          replayBody = { ...expected };
+          delete replayBody.sk;
+        }
+        await api.call(API_METHODS.update, replayBody);
         await refresh((list) => list.some((candidate) => candidate.id === entry.id
           && desiredMatches(candidate, target, expected.status)));
       }
@@ -543,6 +611,18 @@ export async function syncModels(options = {}) {
           entry = remote.find((candidate) => matching(candidate, request)
             && candidate.name === request.display_name);
           if (!entry) throw failure('trae_model_create_unverified');
+          // A cold-start provisional catalog had no ak to prove the profile.
+          // The first self-created model's read-back is now the proof: it must
+          // decrypt to LOCAL_TOKEN (our own envelope, not a user key).
+          if (provisional) {
+            const proof = verifyCredentialProfileAgainstCatalog(currentProfile(), [entry], {
+              cacheFile: verifiedBuildsFile,
+              requirePlaintext: LOCAL_TOKEN,
+            });
+            resolvedProfile = proof.profile;
+            trust = proof.trust;
+            provisional = proof.provisional === true;
+          }
           managed = {
             id: entry.id,
             created: true,
@@ -626,6 +706,7 @@ export async function syncModels(options = {}) {
     const revision = createHash('sha256')
       .update(JSON.stringify(remote.map((entry) => [entry.id, fingerprint(entry)]).sort()))
       .digest('hex');
+    const trustValues = Object.values(CREDENTIAL_TRUST);
     const result = {
       state: connected ? 'synced' : 'disconnected',
       models: desired.length,
@@ -633,6 +714,7 @@ export async function syncModels(options = {}) {
       revision,
       updatedAt: now(),
       origin: originHost(api),
+      ...(typeof trust === 'string' && trustValues.includes(trust) ? { trust } : {}),
     };
     writeJsonAtomic(paths.status, result);
     return result;

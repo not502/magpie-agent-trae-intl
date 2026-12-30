@@ -9,26 +9,36 @@ import path from 'node:path';
 import { randomBytes, randomUUID, createCipheriv, createDecipheriv, createHash } from 'node:crypto';
 import {
   AAD_INSTRUCTION_PATTERN,
+  BUILD_CACHE_VERSION,
   CLIENT_LAYOUT,
+  CREDENTIAL_EVERGREEN_PATTERN,
   CREDENTIAL_LAYOUT,
+  CREDENTIAL_TRUST,
   CRYPTO,
   DLL_MARKERS,
   ENV,
   LOCAL_TOKEN,
   VERIFIED_BUILDS,
 } from './constants.mjs';
-import { readProduct, resolveAppDir } from './paths.mjs';
+import { readProduct, resolveAppDir, resolvePaths } from './paths.mjs';
 
 const HARNESS_SHAPE = /^[0-9a-f]{84}$/;
 const AI_AGENT_SHAPE = /^[0-9a-f]{64}[0-9]{10}[0-9a-f]{20}$/;
+const HEX64 = /^[a-f0-9]{64}$/;
+const EVERGREEN_VERSION = new RegExp(CREDENTIAL_EVERGREEN_PATTERN);
 const SCAN_CHUNK_BYTES = 1024 * 1024;
 
 const AAD_LEAD_BYTES = Buffer.from(AAD_INSTRUCTION_PATTERN.leadHex, 'hex');
 const AAD_SEPARATOR_BYTES = Buffer.from(AAD_INSTRUCTION_PATTERN.separatorHex, 'hex');
 const AAD_TAIL_BYTES = Buffer.from(AAD_INSTRUCTION_PATTERN.tailHex, 'hex');
 
-/** In-memory profile cache, keyed by version + file size/mtime identity. */
-let cachedProfile = null;
+/** In-memory profile cache: `{key, profile}` keyed by identity + options. */
+let cachedEntry = null;
+/** Stable WeakMap ids for injected `builds` tables (cache separation). */
+const BUILD_IDS = new WeakMap();
+let nextBuildId = 1;
+/** Maps a returned profile object to its in-memory cache key. */
+const PROFILE_KEYS = new WeakMap();
 
 /**
  * @typedef {object} CredentialProfile
@@ -37,10 +47,19 @@ let cachedProfile = null;
  * @property {string} version         Trae `appVersion` the profile was derived from.
  * @property {Buffer} key             32-byte AES-256-GCM key.
  * @property {Buffer} aad             10-byte ASCII AAD.
- * @property {string} harnessSha256   Measured harness.dll digest (allowlisted).
+ * @property {'dual-dll'|'harness-only'} layout Credential extraction layout.
+ * @property {'win32'} platform       Platform the profile was derived on.
+ * @property {string} arch            `process.arch` the profile was derived on.
+ * @property {string} harnessSha256   Measured harness.dll digest.
  * @property {string|null} aiAgentSha256 Measured ai_agent.dll digest for the
  *   dual-dll layout; null for the harness-only layout.
- * @property {string} [aadSha256]     Measured AAD digest (harness-only layout).
+ * @property {string} aadSha256       SHA-256 of the 10-byte AAD (both layouts).
+ * @property {'verified'|'cached'|'evergreen'|'cryptographically_verified'} trust
+ *   Profile trust. `empty_catalog_provisional` is only a
+ *   `verifyCredentialProfileAgainstCatalog` result and never appears on a
+ *   profile itself (an unproved profile stays `evergreen` until upgraded).
+ * @property {boolean} verified       True for verified/cached/upgraded profiles;
+ *   false for an evergreen profile that still needs catalog proof.
  */
 
 /**
@@ -49,6 +68,10 @@ let cachedProfile = null;
  * @property {string} [local]    `%LOCALAPPDATA%`-style root (tests).
  * @property {Readonly<Record<string, {layout?: string, harness: string, aiAgent?: string, aadSha256?: string}>>} [builds]
  *   Allowlist override for tests; production must use VERIFIED_BUILDS.
+ * @property {Record<string, string|undefined>} [env] Injectable environment
+ *   (defaults to process.env) for app discovery, strict guard and cache path.
+ * @property {boolean} [strictBuildGuard] Explicit strict guard override.
+ * @property {string|null} [cacheFile] `verified-builds.json` override; null disables.
  */
 
 /** @param {string} code @returns {Error} */
@@ -222,26 +245,102 @@ function profileAppDir(options) {
 }
 
 /**
- * Derive the AES-256-GCM profile from the installed Trae DLLs.
- * Steps: require allowlisted appVersion -> resolve credential layout -> stat
- * only the files that layout requires -> scan with bounded memory (1 MiB
- * chunks). dual-dll: scan both DLL markers, require exactly one 84/94-char
- * prefix each, match both whole-file SHA-256 values, enforce the cross-file
- * hex invariants and read AAD from ai_agent prefix[64..74). harness-only: scan
- * harness.dll only, match its whole-file SHA-256, require an 84-char prefix,
- * locate exactly one AAD instruction pattern with 10 ASCII decimal digits and
- * match its SHA-256 to aadSha256. Then key[0..8) ^= salt[0..8), wipe salt.
- * @param {ProfileOptions & {env?: Record<string,string|undefined>}} [options]
- * @returns {CredentialProfile}
- * @throws {Error} `trae_credential_version_unsupported` | `trae_credential_build_unsupported` |
- *   `trae_credential_profile_unknown` | `trae_installation_unavailable`.
+ * Stable numeric identity for an injected `builds` table. The module cache key
+ * includes it so two different allowlist/override tables never share a hit.
+ * @param {unknown} builds
+ * @returns {number}
  */
-export function readNativeCredentialProfile(options = {}) {
-  const appDir = profileAppDir(options);
-  const version = readProduct(appDir).appVersion;
-  const builds = options.builds ?? VERIFIED_BUILDS;
-  if (!Object.hasOwn(builds, version)) throw failure('trae_credential_version_unsupported');
-  const allowed = builds[version];
+function buildsIdentity(builds) {
+  if (!builds || typeof builds !== 'object') return 0;
+  let id = BUILD_IDS.get(builds);
+  if (id === undefined) {
+    id = nextBuildId++;
+    BUILD_IDS.set(builds, id);
+  }
+  return id;
+}
+
+/**
+ * In-memory cache key: layout + tracked-file identity + strict flag + cache
+ * file + builds table identity + allowlist digest fields (when allowlisted).
+ */
+function profileCacheKey({ layout, identity, strict, cacheFile, builds, allowed }) {
+  return JSON.stringify([
+    layout,
+    identity,
+    strict ? 1 : 0,
+    cacheFile ?? '',
+    buildsIdentity(builds),
+    allowed?.harness ?? '',
+    allowed?.aiAgent ?? '',
+    allowed?.aadSha256 ?? '',
+  ]);
+}
+
+/** Store one profile in the module cache and remember its key. */
+function rememberProfile(profile, key) {
+  cachedEntry = { key, profile };
+  PROFILE_KEYS.set(profile, key);
+  return profile;
+}
+
+/** Resolve the `verified-builds.json` path (explicit option wins, null disables). */
+function profileCacheFile(options, env) {
+  if (options.cacheFile !== undefined) {
+    return nonEmptyString(options.cacheFile) ? options.cacheFile : null;
+  }
+  try {
+    return resolvePaths(env).verifiedBuilds;
+  } catch {
+    return null;
+  }
+}
+
+/** Strict build guard: explicit boolean option wins, otherwise env === '1'. */
+function strictGuardOf(options, env) {
+  if (options.strictBuildGuard !== undefined) return options.strictBuildGuard === true;
+  return env[ENV.strictBuildGuard] === '1';
+}
+
+/** `${version}|file:size:mtime...` identity over only the layout's files. */
+function fileIdentity(version, files) {
+  try {
+    return `${version}|${files.map((file) => {
+      const stat = fs.statSync(file);
+      return `${file}:${stat.size}:${stat.mtimeMs}`;
+    }).join('|')}`;
+  } catch {
+    throw failure('trae_installation_unavailable');
+  }
+}
+
+/** Shared frozen profile builder for both credential channels. */
+function buildProfile({
+  version, layout, harnessSha256, aiAgentSha256, aadSha256, key, aad, identity, trust, verified,
+}) {
+  return Object.freeze({
+    id: `trae-intl-${version}:${harnessSha256}`,
+    identity,
+    version,
+    key,
+    aad,
+    layout,
+    platform: 'win32',
+    arch: process.arch,
+    harnessSha256,
+    aiAgentSha256,
+    aadSha256,
+    trust,
+    verified,
+  });
+}
+
+/**
+ * Exact allowlist channel: preserved behavior. Layout fields, whole-file
+ * digests, AAD digest and cross-file invariants must all match; any failure
+ * throws `trae_credential_build_unsupported` and never falls back.
+ */
+function readAllowlistedProfile({ appDir, version, allowed, builds, strict, cacheFile }) {
   const layout = resolveBuildLayout(allowed);
   if (!allowed || typeof allowed !== 'object' || !nonEmptyString(allowed.harness)) {
     throw failure('trae_credential_build_unsupported');
@@ -260,24 +359,14 @@ export function readNativeCredentialProfile(options = {}) {
   const trackedFiles = layout === CREDENTIAL_LAYOUT.dualDll
     ? [harnessFile, aiAgentFile]
     : [harnessFile];
-  let identity;
-  try {
-    identity = `${version}|${trackedFiles.map((file) => {
-      const stat = fs.statSync(file);
-      return `${file}:${stat.size}:${stat.mtimeMs}`;
-    }).join('|')}`;
-  } catch {
-    throw failure('trae_installation_unavailable');
+  const identity = fileIdentity(version, trackedFiles);
+  const key = profileCacheKey({ layout, identity, strict, cacheFile, builds, allowed });
+  if (cachedEntry && cachedEntry.key === key
+    && cachedEntry.profile.harnessSha256 === allowed.harness) {
+    return cachedEntry.profile;
   }
 
   if (layout === CREDENTIAL_LAYOUT.dualDll) {
-    if (cachedProfile
-      && cachedProfile.identity === identity
-      && cachedProfile.harnessSha256 === allowed.harness
-      && cachedProfile.aiAgentSha256 === allowed.aiAgent) {
-      return cachedProfile;
-    }
-
     const harness = inspect(harnessFile, DLL_MARKERS.harness, DLL_MARKERS.harnessPrefixBytes);
     const aiAgent = inspect(aiAgentFile, DLL_MARKERS.aiAgent, DLL_MARKERS.aiAgentPrefixBytes);
     if (harness.digest !== allowed.harness || aiAgent.digest !== allowed.aiAgent) {
@@ -292,26 +381,21 @@ export function readNativeCredentialProfile(options = {}) {
       throw failure('trae_credential_profile_unknown');
     }
 
-    const key = deriveKey(h);
+    const keyBytes = deriveKey(h);
     const aad = Buffer.from(a.slice(64, 74), 'ascii');
-    const profile = Object.freeze({
-      id: `trae-intl-${version}:${harness.digest}`,
-      identity,
+    const aadSha256 = createHash('sha256').update(aad).digest('hex');
+    return rememberProfile(buildProfile({
       version,
-      key,
-      aad,
+      layout,
       harnessSha256: harness.digest,
       aiAgentSha256: aiAgent.digest,
-    });
-    cachedProfile = profile;
-    return profile;
-  }
-
-  if (cachedProfile
-    && cachedProfile.identity === identity
-    && cachedProfile.harnessSha256 === allowed.harness
-    && cachedProfile.aadSha256 === allowed.aadSha256) {
-    return cachedProfile;
+      aadSha256,
+      key: keyBytes,
+      aad,
+      identity,
+      trust: CREDENTIAL_TRUST.verified,
+      verified: true,
+    }), key);
   }
 
   const harness = inspect(harnessFile, DLL_MARKERS.harness, DLL_MARKERS.harnessPrefixBytes);
@@ -327,19 +411,381 @@ export function readNativeCredentialProfile(options = {}) {
     throw failure('trae_credential_build_unsupported');
   }
 
-  const key = deriveKey(h);
-  const profile = Object.freeze({
-    id: `trae-intl-${version}:${harness.digest}`,
-    identity,
+  const keyBytes = deriveKey(h);
+  return rememberProfile(buildProfile({
     version,
-    key,
-    aad,
+    layout,
     harnessSha256: harness.digest,
     aiAgentSha256: null,
     aadSha256,
+    key: keyBytes,
+    aad,
+    identity,
+    trust: CREDENTIAL_TRUST.verified,
+    verified: true,
+  }), key);
+}
+
+/**
+ * Scan harness marker (hard requirement) and try the inline AAD instruction.
+ * A missing/duplicated/non-digit AAD instruction only invalidates candidate H;
+ * the marker/prefix shape itself is a hard failure.
+ */
+function inspectHarnessCandidate(harnessFile) {
+  const harness = inspect(harnessFile, DLL_MARKERS.harness, DLL_MARKERS.harnessPrefixBytes);
+  const h = harness.prefix.toString('ascii');
+  if (!HARNESS_SHAPE.test(h)) throw failure('trae_credential_profile_unknown');
+  let inlineAad = null;
+  try {
+    inlineAad = inspectAadInstruction(harnessFile);
+  } catch (error) {
+    if (error?.code === 'trae_installation_unavailable') throw error;
+    inlineAad = null;
+  }
+  return { harness, h, inlineAad };
+}
+
+/**
+ * Try candidate D (dual-dll). Only a regular ai_agent.dll participates; any
+ * marker/shape/cross-invariant/read failure marks the candidate invalid without
+ * blocking candidate H.
+ */
+function inspectDualCandidate(aiAgentFile, h) {
+  try {
+    if (!fs.statSync(aiAgentFile).isFile()) return null;
+  } catch {
+    return null;
+  }
+  try {
+    const aiAgent = inspect(aiAgentFile, DLL_MARKERS.aiAgent, DLL_MARKERS.aiAgentPrefixBytes);
+    const a = aiAgent.prefix.toString('ascii');
+    if (!AI_AGENT_SHAPE.test(a)) return null;
+    if (a.slice(0, 64) !== h.slice(0, 64) || a.slice(74, 94) !== h.slice(64, 84)) return null;
+    return { aiAgent, aad: Buffer.from(a.slice(64, 74), 'ascii') };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Evergreen structural channel for unlisted `3.6.x` builds (strict guard off).
+ * Candidate priority: harness-only wins when the harness carries a unique
+ * inline AAD (even when a matching ai_agent.dll is also present), so stale
+ * code cannot turn a harness-only build into a dual-dll provisional build.
+ * Conflicting AADs or zero valid candidates fail closed. Both layouts run an
+ * encode/decode round-trip self-check before the profile is returned.
+ */
+function readEvergreenProfile({ appDir, version, builds, strict, cacheFile }) {
+  const root = path.join(appDir, CLIENT_LAYOUT.aiAgentDir);
+  const harnessFile = path.join(root, CLIENT_LAYOUT.harnessDll);
+  const aiAgentFile = path.join(root, CLIENT_LAYOUT.aiAgentDll);
+  let harnessStat;
+  try {
+    harnessStat = fs.statSync(harnessFile);
+  } catch {
+    throw failure('trae_installation_unavailable');
+  }
+  if (!harnessStat.isFile()) throw failure('trae_installation_unavailable');
+
+  const harnessInfo = inspectHarnessCandidate(harnessFile);
+  const dualInfo = inspectDualCandidate(aiAgentFile, harnessInfo.h);
+  const harnessAad = harnessInfo.inlineAad;
+  const dualAad = dualInfo?.aad ?? null;
+
+  let layout;
+  let aad;
+  let aiAgentSha256 = null;
+  if (harnessAad && dualAad) {
+    if (!harnessAad.equals(dualAad)) throw failure('trae_credential_profile_unknown');
+    layout = CREDENTIAL_LAYOUT.harnessOnly;
+    aad = harnessAad;
+  } else if (harnessAad) {
+    layout = CREDENTIAL_LAYOUT.harnessOnly;
+    aad = harnessAad;
+  } else if (dualAad) {
+    layout = CREDENTIAL_LAYOUT.dualDll;
+    aad = dualAad;
+    aiAgentSha256 = dualInfo.aiAgent.digest;
+  } else {
+    throw failure('trae_credential_profile_unknown');
+  }
+
+  const aadSha256 = createHash('sha256').update(aad).digest('hex');
+  const trackedFiles = layout === CREDENTIAL_LAYOUT.dualDll
+    ? [harnessFile, aiAgentFile]
+    : [harnessFile];
+  const identity = fileIdentity(version, trackedFiles);
+  const keyString = profileCacheKey({ layout, identity, strict, cacheFile, builds, allowed: null });
+  if (cachedEntry && cachedEntry.key === keyString
+    && cachedEntry.profile.harnessSha256 === harnessInfo.harness.digest
+    && cachedEntry.profile.aiAgentSha256 === aiAgentSha256
+    && cachedEntry.profile.aadSha256 === aadSha256) {
+    return cachedEntry.profile;
+  }
+
+  // Derive key material only after the file identity and cache-hit checks so a
+  // cache hit or an installation error path never leaves a pending key to wipe.
+  // Cache entries were already self-checked when first derived.
+  const key = deriveKey(harnessInfo.h);
+  try {
+    const candidate = { key, aad };
+    for (const value of [LOCAL_TOKEN, '']) {
+      if (decodeCredential(encodeCredential(value, candidate), candidate) !== value) {
+        throw new Error('self-check');
+      }
+    }
+  } catch {
+    key.fill(0);
+    throw failure('trae_credential_self_check_failed');
+  }
+
+  const descriptor = {
+    version,
+    layout,
+    arch: process.arch,
+    harnessSha256: harnessInfo.harness.digest,
+    aiAgentSha256,
+    aadSha256,
+  };
+  const cached = diskCacheMatches(cacheFile, descriptor);
+  const profile = buildProfile({
+    version,
+    layout,
+    harnessSha256: harnessInfo.harness.digest,
+    aiAgentSha256,
+    aadSha256,
+    key,
+    aad,
+    identity,
+    trust: cached ? CREDENTIAL_TRUST.cached : CREDENTIAL_TRUST.evergreen,
+    verified: cached,
   });
-  cachedProfile = profile;
-  return profile;
+  return rememberProfile(profile, keyString);
+}
+
+/**
+ * Derive the AES-256-GCM profile from installed Trae DLLs.
+ * Channel order:
+ * 1. `version` present in `builds` (`VERIFIED_BUILDS` by default): exact-hash
+ *    allowlist channel; any hash/AAD mismatch fails closed without fallback.
+ * 2. Otherwise (unlisted builds): strict guard or a version outside the
+ *    evergreen `3.6.x` shape throws `trae_credential_version_unsupported`
+ *    before the disk cache is consulted; then the evergreen structural channel
+ *    runs and may match `verified-builds.json` (`trust:'cached'`).
+ * @param {ProfileOptions} [options]
+ * @returns {CredentialProfile}
+ * @throws {Error} `trae_credential_version_unsupported` | `trae_credential_build_unsupported` |
+ *   `trae_credential_profile_unknown` | `trae_credential_self_check_failed` |
+ *   `trae_installation_unavailable`.
+ */
+export function readNativeCredentialProfile(options = {}) {
+  const env = options.env ?? process.env;
+  const appDir = profileAppDir(options);
+  const version = readProduct(appDir).appVersion;
+  const builds = options.builds ?? VERIFIED_BUILDS;
+  const strict = strictGuardOf(options, env);
+  const cacheFile = profileCacheFile(options, env);
+  if (Object.hasOwn(builds, version)) {
+    return readAllowlistedProfile({ appDir, version, allowed: builds[version], builds, strict, cacheFile });
+  }
+  if (strict || !EVERGREEN_VERSION.test(version)) {
+    throw failure('trae_credential_version_unsupported');
+  }
+  return readEvergreenProfile({ appDir, version, builds, strict, cacheFile });
+}
+
+/** Parse `verified-builds.json`; anything corrupt or unknown-version is ignored. */
+function readVerifiedBuildsFile(file) {
+  if (!nonEmptyString(file)) return null;
+  let value;
+  try {
+    value = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  if (value.version !== BUILD_CACHE_VERSION) return null;
+  if (!value.builds || typeof value.builds !== 'object' || Array.isArray(value.builds)) return null;
+  return value;
+}
+
+/** Public cache key: `win32:<arch>:<version>:<layout>`. */
+function buildCacheKey(arch, version, layout) {
+  return `win32:${arch}:${version}:${layout}`;
+}
+
+/**
+ * Full-field match. Every documented fingerprint field (including the
+ * `aiAgent: null` vs hash distinction) must be exactly equal.
+ */
+function cacheEntryMatches(entry, profile) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
+  return entry.version === profile.version
+    && entry.platform === 'win32'
+    && entry.arch === profile.arch
+    && entry.layout === profile.layout
+    && entry.harness === profile.harnessSha256
+    && entry.aiAgent === profile.aiAgentSha256
+    && entry.aadSha256 === profile.aadSha256
+    && typeof entry.verifiedAt === 'string'
+    && entry.verifiedAt.length > 0;
+}
+
+/** True only when the disk cache has an exact public-fingerprint match. */
+function diskCacheMatches(cacheFile, profile) {
+  if (!nonEmptyString(cacheFile)) return false;
+  try {
+    const parsed = readVerifiedBuildsFile(cacheFile);
+    if (!parsed) return false;
+    return cacheEntryMatches(
+      parsed.builds[buildCacheKey(profile.arch, profile.version, profile.layout)],
+      profile,
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Remember a proved build by its public fingerprints only. The cache entry is
+ * fixed to `{version, platform, arch, layout, harness, aiAgent, aadSha256,
+ * verifiedAt}` and never stores key, salt, AAD plaintext or tokens. Existing
+ * unrelated entries are preserved; a corrupt file is replaced. Atomic write:
+ * 0700 directory, `wx` temp at 0600, rename. Returns the written entry, or
+ * `null` for invalid input.
+ * @param {string} cacheFile
+ * @param {CredentialProfile} profile
+ * @returns {{version:string,platform:'win32',arch:string,layout:string,harness:string,aiAgent:string|null,aadSha256:string,verifiedAt:string}|null}
+ * @throws {Error} `sync_file_unwritable` when the file cannot be written.
+ */
+export function recordVerifiedBuild(cacheFile, profile) {
+  if (!nonEmptyString(cacheFile) || !profile || typeof profile !== 'object') return null;
+  const version = profile.version;
+  const layout = profile.layout;
+  const arch = profile.arch;
+  const harness = profile.harnessSha256;
+  const aadSha256 = profile.aadSha256;
+  const aiAgent = layout === CREDENTIAL_LAYOUT.dualDll ? profile.aiAgentSha256 : null;
+  if (!nonEmptyString(version)
+    || (layout !== CREDENTIAL_LAYOUT.dualDll && layout !== CREDENTIAL_LAYOUT.harnessOnly)
+    || !nonEmptyString(arch)
+    || !HEX64.test(harness ?? '')
+    || !HEX64.test(aadSha256 ?? '')
+    || (layout === CREDENTIAL_LAYOUT.dualDll && !HEX64.test(aiAgent ?? ''))) {
+    return null;
+  }
+  const existing = readVerifiedBuildsFile(cacheFile);
+  const builds = existing ? { ...existing.builds } : {};
+  const entry = {
+    version,
+    platform: 'win32',
+    arch,
+    layout,
+    harness,
+    aiAgent: layout === CREDENTIAL_LAYOUT.dualDll ? aiAgent : null,
+    aadSha256,
+    verifiedAt: new Date().toISOString(),
+  };
+  builds[buildCacheKey(arch, version, layout)] = entry;
+  try {
+    fs.mkdirSync(path.dirname(cacheFile), { recursive: true, mode: 0o700 });
+  } catch {
+    throw failure('sync_file_unwritable');
+  }
+  const temporary = `${cacheFile}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(
+      temporary,
+      JSON.stringify({ version: BUILD_CACHE_VERSION, builds }, null, 2),
+      { mode: 0o600, flag: 'wx' },
+    );
+    fs.renameSync(temporary, cacheFile);
+  } catch {
+    throw failure('sync_file_unwritable');
+  } finally {
+    try {
+      fs.rmSync(temporary, { force: true });
+    } catch {
+      /* Best effort: the temp name is unique and only holds public fingerprints. */
+    }
+  }
+  return entry;
+}
+
+/**
+ * Prove a profile against the account catalog before any cloud write.
+ * - `profile.verified === true` (verified/cached/already upgraded) passes
+ *   directly with `matched: 0`.
+ * - Otherwise every non-empty string `ak` in `entries` is tried with
+ *   `decodeCredential`. With `requirePlaintext` given, the decrypted value must
+ *   equal it exactly; otherwise any successful GCM authentication counts.
+ * - On match: returns a new frozen profile with
+ *   `trust:'cryptographically_verified'`, `verified:true`, updates the module
+ *   cache so the same process reuses it, writes the public cache (failures are
+ *   swallowed) and returns `{ok:true, trust, matched, profile}`.
+ * - All `ak` fail: `trae_credential_key_unverified` (no state change/write).
+ * - No usable `ak`: only `allowEmpty === true` and layout `dual-dll` returns
+ *   `{ok:true, trust:'empty_catalog_provisional', provisional:true, matched:0, profile}`;
+ *   otherwise `trae_credential_empty_catalog_unverified`. Harness-only is never
+ *   provisional.
+ * @param {CredentialProfile} profile
+ * @param {unknown} entries Catalog entries.
+ * @param {{allowEmpty?: boolean, cacheFile?: string|null, requirePlaintext?: string}} [options]
+ * @returns {{ok:true, trust:string, matched:number, profile:CredentialProfile, provisional?:boolean}}
+ * @throws {Error} `trae_credential_key_unverified` | `trae_credential_empty_catalog_unverified` |
+ *   `trae_credential_unavailable`.
+ */
+export function verifyCredentialProfileAgainstCatalog(profile, entries, options = {}) {
+  const { allowEmpty = false, cacheFile, requirePlaintext } = options;
+  if (!usableProfile(profile)) throw failure('trae_credential_unavailable');
+  if (profile.verified === true) {
+    return { ok: true, trust: profile.trust, matched: 0, profile };
+  }
+  const akEntries = (Array.isArray(entries) ? entries : [])
+    .filter((entry) => entry && typeof entry.ak === 'string' && entry.ak.length > 0);
+  if (akEntries.length > 0) {
+    let matched = 0;
+    for (const entry of akEntries) {
+      try {
+        const plaintext = decodeCredential(entry.ak, profile);
+        if (typeof requirePlaintext === 'string' && plaintext !== requirePlaintext) continue;
+        matched += 1;
+      } catch {
+        /* Foreign/encoded-with-another-key entries are skipped. */
+      }
+    }
+    if (matched === 0) throw failure('trae_credential_key_unverified');
+    const upgraded = Object.freeze({
+      ...profile,
+      trust: CREDENTIAL_TRUST.cryptographicallyVerified,
+      verified: true,
+    });
+    const key = PROFILE_KEYS.get(profile);
+    if (key !== undefined) rememberProfile(upgraded, key);
+    if (nonEmptyString(cacheFile)) {
+      try {
+        recordVerifiedBuild(cacheFile, upgraded);
+      } catch {
+        /* The proof is complete; a cache write failure must not undo it. */
+      }
+    }
+    return {
+      ok: true,
+      trust: CREDENTIAL_TRUST.cryptographicallyVerified,
+      matched,
+      profile: upgraded,
+    };
+  }
+  if (allowEmpty === true && profile.layout === CREDENTIAL_LAYOUT.dualDll) {
+    return {
+      ok: true,
+      trust: CREDENTIAL_TRUST.emptyCatalogProvisional,
+      provisional: true,
+      matched: 0,
+      profile,
+    };
+  }
+  throw failure('trae_credential_empty_catalog_unverified');
 }
 
 /** @param {unknown} profile @returns {boolean} */

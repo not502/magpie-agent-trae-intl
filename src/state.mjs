@@ -16,6 +16,7 @@ import { resolvePaths } from './paths.mjs';
  * @property {string} credential local-credential.json.
  * @property {string} lock      model-sync.lock.
  * @property {string} status    sync-status.json.
+ * @property {string} verifiedBuilds verified-builds.json public build fingerprints.
  */
 
 /**
@@ -84,6 +85,7 @@ export function syncPaths(home = os.homedir()) {
     credential: paths.credential,
     lock: paths.lock,
     status: paths.status,
+    verifiedBuilds: paths.verifiedBuilds,
   };
 }
 
